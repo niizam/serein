@@ -8,16 +8,21 @@ find_program(BB_AARCH64_CC aarch64-linux-gnu-gcc)
 set(_smoke_src ${CMAKE_SOURCE_DIR}/tests/smoke/hello_nolibc.c)
 set(_smoke_flags -O2 -static -nostdlib -ffreestanding -fno-stack-protector)
 
-# bb_guest_program(<name> <compiler> <extra flags...>) -> ${CMAKE_BINARY_DIR}/guest/<name>
-function(bb_guest_program name cc)
+# bb_guest_program_src(<name> <compiler> <source> <extra flags...>) -> ${CMAKE_BINARY_DIR}/guest/<name>
+function(bb_guest_program_src name cc src)
   set(out ${CMAKE_BINARY_DIR}/guest/${name})
   add_custom_command(OUTPUT ${out}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/guest
-    COMMAND ${cc} ${ARGN} ${_smoke_flags} ${_smoke_src} -o ${out}
-    DEPENDS ${_smoke_src}
+    COMMAND ${cc} ${ARGN} ${_smoke_flags} ${src} -o ${out}
+    DEPENDS ${src}
     COMMENT "guest program ${name}"
     VERBATIM)
   add_custom_target(guest_${name} ALL DEPENDS ${out})
+endfunction()
+
+# bb_guest_program(<name> <compiler> <extra flags...>): the nolibc hello.
+function(bb_guest_program name cc)
+  bb_guest_program_src(${name} ${cc} ${_smoke_src} ${ARGN})
 endfunction()
 
 # bb_smoke_test(<test> <runner target> <guest program>): expects the nolibc
@@ -38,6 +43,23 @@ endif()
 if(BB_AARCH64_CC)
   bb_guest_program(hello_nolibc_arm64 ${BB_AARCH64_CC})
   bb_smoke_test(smoke_arm64_hello bb_program_runner_arm64 hello_nolibc_arm64)
+
+  # Differential instruction test: the runner's output must equal the golden
+  # output, which was produced by qemu-aarch64 (see the source's header).
+  set(_selftest_expected ${CMAKE_SOURCE_DIR}/tests/smoke/insn_selftest_arm64.expected)
+  bb_guest_program_src(insn_selftest_arm64 ${BB_AARCH64_CC}
+    ${CMAKE_SOURCE_DIR}/tests/smoke/insn_selftest_arm64.c -mgeneral-regs-only -march=armv8-a+crc)
+  add_test(NAME smoke_arm64_insn_selftest
+    COMMAND sh -c "\"$0\" \"$1\" | diff -u \"$2\" -"
+            $<TARGET_FILE:bb_program_runner_arm64> ${CMAKE_BINARY_DIR}/guest/insn_selftest_arm64
+            ${_selftest_expected})
+  # Keeps the golden file honest: qemu must still produce it.
+  find_program(BB_QEMU_AARCH64 qemu-aarch64)
+  if(BB_QEMU_AARCH64)
+    add_test(NAME smoke_arm64_insn_selftest_qemu
+      COMMAND sh -c "\"$0\" \"$1\" | diff -u \"$2\" -"
+              ${BB_QEMU_AARCH64} ${CMAKE_BINARY_DIR}/guest/insn_selftest_arm64 ${_selftest_expected})
+  endif()
 else()
   message(STATUS "aarch64-linux-gnu-gcc not found: arm64 smoke test disabled")
 endif()
