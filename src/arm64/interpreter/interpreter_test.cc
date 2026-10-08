@@ -11,8 +11,10 @@
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
+#include <memory>
 #include <vector>
 
+#include "berberis/guest_os_primitives/guest_thread.h"
 #include "berberis/guest_state/guest_addr.h"
 #include "berberis/guest_state/guest_state.h"
 #include "gtest/gtest.h"
@@ -22,6 +24,8 @@ namespace {
 
 class Arm64InterpreterTest : public ::testing::Test {
  protected:
+  Arm64InterpreterTest() { state_.thread = guest_thread_.get(); }
+
   // Executes `code` from its first word until insn_addr leaves it at the end.
   // Non-instruction words can be embedded if the code branches over them.
   void Run(std::initializer_list<uint32_t> code) {
@@ -58,6 +62,9 @@ class Arm64InterpreterTest : public ::testing::Test {
   }
 
   ThreadState state_{};
+  // Syscalls disable pending guest signals on the current GuestThread, as upstream's tests.
+  std::unique_ptr<GuestThread, decltype(&GuestThread::Destroy)> guest_thread_{
+      GuestThread::CreateForTest(&state_), GuestThread::Destroy};
   std::vector<uint32_t> code_;
 };
 

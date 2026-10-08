@@ -1,10 +1,12 @@
 // berberis_program_runner_arm64: runs a static AArch64 Linux executable on an
-// x86-64 host with the ARM64 interpreter.
+// x86-64 host.
 //
-// M2 shape (docs/arm64-port.md section 2): TinyLoader maps the executable,
-// we build the Linux initial stack (argc, argv, envp, auxv), then interpret
-// forever; the guest leaves through exit/exit_group. Dynamic executables, the
-// full GuestLoader path and threads come with M3.
+// Same start-up as upstream's GuestLoader::StartExecutable, minus the dynamic
+// linker and vDSO (docs/arm64-port.md section 4): InitBerberis, TinyLoader
+// maps the executable through MmapForGuest (so GuestMapShadow knows its code),
+// the main GuestThread gets the Linux entry stack (argc, argv, envp, auxv),
+// and ExecuteGuestCall runs it until exit_group. Threads and signals go
+// through upstream guest_os_primitives.
 
 #include <elf.h>
 #include <fcntl.h>
@@ -19,9 +21,18 @@
 #include <string>
 
 #include "berberis/base/bit_util.h"
+#include "berberis/base/checks.h"
+#include "berberis/base/config_globals.h"
+#include "berberis/base/file.h"
+#include "berberis/guest_os_primitives/guest_thread.h"
+#include "berberis/guest_os_primitives/guest_thread_manager.h"
+#include "berberis/guest_os_primitives/scoped_pending_signals.h"
 #include "berberis/guest_state/guest_addr.h"
 #include "berberis/guest_state/guest_state.h"
-#include "berberis/interpreter/arm64/interpreter.h"
+#include "berberis/kernel_api/sys_mman_emulation.h"
+#include "berberis/runtime/berberis.h"
+#include "berberis/runtime_primitives/runtime_library.h"
+#include "berberis/runtime_primitives/virtual_guest_call_frame.h"
 #include "berberis/tiny_loader/loaded_elf_file.h"
 #include "berberis/tiny_loader/tiny_loader.h"
 
@@ -29,7 +40,6 @@ namespace berberis {
 
 namespace {
 
-constexpr size_t kGuestStackSize = 8 * 1024 * 1024;
 constexpr size_t kStackAlignment = 16;  // AAPCS64: SP is 16-byte aligned
 
 // AT_HWCAP advertises only what the interpreter implements. FP and ASIMD
@@ -63,11 +73,10 @@ bool IsAarch64Executable(const char* path, std::string* error_msg) {
   return true;
 }
 
-// Builds the Linux process entry stack at the top of [stack, stack + size):
+// Builds the Linux process entry frame below stack_top:
 //   sp -> argc, argv[0..argc-1], NULL, envp[...], NULL, auxv pairs, AT_NULL
 // Strings stay where the host has them: guest addresses are host addresses.
-GuestAddr InitInitialStack(void* stack,
-                           size_t size,
+GuestAddr InitInitialStack(GuestAddr stack_top,
                            int argc,
                            char* argv[],
                            char* envp[],
@@ -104,7 +113,7 @@ GuestAddr InitInitialStack(void* stack,
   }
 
   size_t frame_size = sizeof(uint64_t) * (1 + (argc + 1) + (envc + 1)) + sizeof(auxv);
-  GuestAddr sp = ToGuestAddr(stack) + size - frame_size;
+  GuestAddr sp = stack_top - frame_size;
   sp = AlignDown(sp, kStackAlignment);
 
   auto* p = ToHostAddr<uint64_t>(sp);
@@ -143,39 +152,46 @@ int main(int argc, char* argv[], char* envp[]) {
     fprintf(stderr, "%s: %s: %s\n", argv[0], path, error_msg.c_str());
     return -1;
   }
+  std::string real_path;
+  if (!berberis::Realpath(path, &real_path)) {
+    fprintf(stderr, "%s: cannot resolve %s\n", argv[0], path);
+    return -1;
+  }
+
+  berberis::InitBerberis();
+
   LoadedElfFile elf;
-  if (!TinyLoader::LoadFromFile(path, &elf, &error_msg)) {
+  if (!TinyLoader::LoadFromFile(real_path.c_str(),
+                                sysconf(_SC_PAGESIZE),
+                                &berberis::MmapForGuest,
+                                &berberis::MunmapForGuest,
+                                &elf,
+                                &error_msg)) {
     fprintf(stderr, "%s: unable to load %s: %s\n", argv[0], path, error_msg.c_str());
     return -1;
   }
   if (elf.e_type() != ET_EXEC) {
-    fprintf(stderr, "%s: %s is not a static executable (M2 supports only ET_EXEC)\n", argv[0], path);
+    fprintf(stderr, "%s: %s is not a static executable (only ET_EXEC for now)\n", argv[0], path);
     return -1;
   }
+  // For readlink("/proc/self/exe") and friends.
+  berberis::SetMainExecutableRealPath(real_path);
 
-  void* stack = mmap(nullptr,
-                     berberis::kGuestStackSize,
-                     PROT_READ | PROT_WRITE,
-                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK,
-                     -1,
-                     0);
-  if (stack == MAP_FAILED) {
-    perror("mmap guest stack");
-    return -1;
-  }
+  berberis::GuestThread* main_thread = berberis::GetCurrentGuestThread();
+  berberis::ThreadState* state = main_thread->state();
+  berberis::CPUState& cpu = state->cpu;
 
-  berberis::ThreadState* state = berberis::CreateThreadState();
-  if (state == nullptr) {
-    fprintf(stderr, "%s: cannot allocate guest thread state\n", argv[0]);
-    return -1;
-  }
+  berberis::ScopedPendingSignalsEnabler scoped_pending_signals_enabler(main_thread);
+  berberis::ScopedVirtualGuestCallFrame virtual_guest_call_frame(
+      &cpu, berberis::ToGuestAddr(elf.entry_point()));
+
   // Guest argv starts at the executable: argv[1..].
-  state->cpu.sp =
-      berberis::InitInitialStack(stack, berberis::kGuestStackSize, argc - 1, argv + 1, envp, elf);
-  state->cpu.insn_addr = berberis::ToGuestAddr(elf.entry_point());
+  cpu.sp = berberis::InitInitialStack(cpu.sp, argc - 1, argv + 1, envp, elf);
 
-  berberis::InitInterpreter();
-  while (true) {
-    berberis::InterpretInsn(state);
-  }
+  // Other threads may read envp and auxv on the main thread's stack after it exits.
+  main_thread->DisallowStackUnmap();
+
+  berberis::ExecuteGuestCall(state);
+
+  LOG_ALWAYS_FATAL("%s didn't exit()", path);
 }

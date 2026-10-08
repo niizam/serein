@@ -5,8 +5,8 @@
 // gen_kernel_syscalls_translation.py, see tools/build/regen_arm64_syscalls.sh)
 // forwards ABI-compatible syscalls to the host and calls RunGuestSyscall___NR_*
 // for the rest. Most of those come from upstream's shared kernel_api code
-// (syscall_emulation_common.h); the ones defined here are arm64-specific or
-// M2 stand-ins for what needs guest threads and signals (M3, marked below).
+// (syscall_emulation_common.h, runtime_bridge.cc: signals, threads, mmap);
+// the ones defined here are arm64-specific.
 //
 // ABI (Linux arm64): number in X8, arguments in X0-X5, result or -errno in X0.
 
@@ -25,85 +25,18 @@
 #include "berberis/base/macros.h"
 #include "berberis/base/scoped_errno.h"
 #include "berberis/base/tracing.h"
+#include "berberis/guest_os_primitives/scoped_pending_signals.h"
 #include "berberis/guest_state/guest_addr.h"
 #include "berberis/guest_state/guest_state.h"
+#include "berberis/instrument/syscall.h"
 #include "berberis/kernel_api/main_executable_real_path_emulation.h"
 #include "berberis/kernel_api/runtime_bridge.h"
-#include "berberis/kernel_api/sys_mman_emulation.h"
 #include "berberis/kernel_api/syscall_emulation_common.h"
 
 // asm-generic ABI pieces shared with the riscv64 guest (identical layouts).
 #include "riscv64/epoll_emulation.h"
 
 namespace berberis {
-
-// ---- Runtime bridge (upstream: kernel_api/runtime_bridge.cc) ----
-// M2 versions. Signals, threads and timers need guest_os_primitives (M3).
-
-long RunGuestSyscall___NR_rt_sigaction(long sig_num_arg, long, long, long) {
-  TRACE("rt_sigaction(%ld): guest signal handlers arrive with M3", sig_num_arg);
-  errno = ENOSYS;
-  return -1;
-}
-
-long RunGuestSyscall___NR_sigaltstack(long, long) {
-  TRACE("sigaltstack: arrives with M3");
-  errno = ENOSYS;
-  return -1;
-}
-
-long RunGuestSyscall___NR_timer_create(long, long, long) {
-  TRACE("timer_create: sigevent conversion arrives with M3");
-  errno = ENOSYS;
-  return -1;
-}
-
-long RunGuestSyscall___NR_exit(long code) {
-  // M2 runs a single guest thread, so exiting it ends the process.
-  // M3: ExitCurrentThread(code).
-  syscall(__NR_exit, code);
-  __builtin_unreachable();
-}
-
-long RunGuestSyscall___NR_clone(long, long, long, long, long) {
-  TRACE("clone: guest threads arrive with M3");
-  errno = ENOSYS;
-  return -1;
-}
-
-long RunGuestSyscall___NR_mmap(long arg_1, long arg_2, long arg_3, long arg_4, long arg_5,
-                               long arg_6) {
-  // arm64 and x86-64 share the asm-generic MAP_* and PROT_* values (we don't
-  // advertise BTI or MTE, so PROT_BTI/PROT_MTE never appear).
-  return bit_cast<long>(MmapForGuest(bit_cast<void*>(arg_1),         // addr
-                                     bit_cast<size_t>(arg_2),        // length
-                                     static_cast<int>(arg_3),        // prot
-                                     static_cast<int>(arg_4),        // flags
-                                     static_cast<int>(arg_5),        // fd
-                                     static_cast<off64_t>(arg_6)));  // offset
-}
-
-long RunGuestSyscall___NR_mmap2(long, long, long, long, long, long) {
-  errno = ENOSYS;  // 32-bit only
-  return -1;
-}
-
-long RunGuestSyscall___NR_munmap(long arg_1, long arg_2) {
-  return static_cast<long>(MunmapForGuest(bit_cast<void*>(arg_1), bit_cast<size_t>(arg_2)));
-}
-
-long RunGuestSyscall___NR_mprotect(long arg_1, long arg_2, long arg_3) {
-  return static_cast<long>(
-      MprotectForGuest(bit_cast<void*>(arg_1), bit_cast<size_t>(arg_2), static_cast<int>(arg_3)));
-}
-
-long RunGuestSyscall___NR_mremap(long arg_1, long arg_2, long arg_3, long arg_4, long arg_5) {
-  return bit_cast<long>(MremapForGuest(bit_cast<void*>(arg_1),
-                                       bit_cast<size_t>(arg_2),
-                                       bit_cast<size_t>(arg_3),
-                                       static_cast<int>(arg_4),
-                                       bit_cast<void*>(arg_5)));
-}
 
 namespace {
 
@@ -151,10 +84,16 @@ long RunGuestSyscall___NR_newfstatat(long arg_1, long arg_2, long arg_3, long ar
 }  // namespace
 
 void RunGuestSyscall(ThreadState* state) {
-  // M3: ScopedPendingSignalsDisabler, as upstream, once guest signals exist.
+  // Run guest signal handlers that arrive during the syscall right away, as
+  // upstream does: a blocking syscall returns EINTR only after the handler ran.
+  ScopedPendingSignalsDisabler scoped_pending_signals_disabler(state->thread);
   ScopedErrno scoped_errno;
   uint64_t* x = state->cpu.x;
-  long result = RunGuestSyscallImpl(static_cast<long>(x[8]),
+  long guest_nr = static_cast<long>(x[8]);
+  if (kInstrumentSyscalls) {
+    OnSyscall(state, guest_nr);
+  }
+  long result = RunGuestSyscallImpl(guest_nr,
                                     static_cast<long>(x[0]),
                                     static_cast<long>(x[1]),
                                     static_cast<long>(x[2]),
@@ -162,6 +101,9 @@ void RunGuestSyscall(ThreadState* state) {
                                     static_cast<long>(x[4]),
                                     static_cast<long>(x[5]));
   x[0] = static_cast<uint64_t>(result == -1 ? -errno : result);
+  if (kInstrumentSyscalls) {
+    OnSyscallReturn(state, guest_nr);
+  }
 }
 
 }  // namespace berberis

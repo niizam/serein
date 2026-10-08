@@ -1,0 +1,2 @@
+threads=8 locked=16000 atomic=16000 rets=8028 distinct_tids=1 main_tls=7
+exit=42

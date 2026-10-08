@@ -8,7 +8,9 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 
+#include "berberis/guest_os_primitives/guest_thread.h"
 #include "berberis/guest_state/guest_addr.h"
 #include "berberis/guest_state/guest_state.h"
 #include "berberis/kernel_api/open_emulation.h"
@@ -43,6 +45,8 @@ TEST(Arm64OpenFlags, RoundTrip) {
 
 class Arm64SyscallTest : public ::testing::Test {
  protected:
+  Arm64SyscallTest() { state_.thread = guest_thread_.get(); }
+
   long Syscall(uint64_t nr, uint64_t a0 = 0, uint64_t a1 = 0, uint64_t a2 = 0, uint64_t a3 = 0,
                uint64_t a4 = 0, uint64_t a5 = 0) {
     state_.cpu.x[8] = nr;
@@ -52,6 +56,9 @@ class Arm64SyscallTest : public ::testing::Test {
     return static_cast<long>(state_.cpu.x[0]);
   }
   ThreadState state_{};
+  // Syscalls disable pending guest signals on the current GuestThread, as upstream's tests.
+  std::unique_ptr<GuestThread, decltype(&GuestThread::Destroy)> guest_thread_{
+      GuestThread::CreateForTest(&state_), GuestThread::Destroy};
 };
 
 // asm-generic syscall numbers.

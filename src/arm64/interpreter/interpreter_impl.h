@@ -338,7 +338,14 @@ class Interpreter {
 
   void Svc(const ExceptionArgs&) {
     // The syscall number is in X8, arguments in X0-X5, the result goes to X0.
+    // insn_addr stays on the svc meanwhile, as upstream's clone emulation
+    // expects (AdvanceInsnAddrBeyondSyscall for the child).
     RunGuestSyscall(state_);
+    // A guest signal handler that ran during the syscall may have redirected
+    // execution through its ucontext; keep that pc.
+    if (cpu_.insn_addr != pc_) {
+      branch_taken_ = true;
+    }
   }
 
   void Brk(const ExceptionArgs&) {

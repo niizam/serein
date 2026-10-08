@@ -1,0 +1,15 @@
+basic: hits=1 signo=10
+basic: query handler_is_ours=1
+siginfo: hits=1 signo=10 code_is_tkill=1 blocked_in_handler=3
+nodefer: blocked_in_handler=0
+sigqueue: code_is_queue=1 value=1234
+resethand: hits=1 now_default=1
+pending: is_pending=1 hits_before=0 hits_after=1
+altstack: rc=0 small_rc=-1 small_enomem=1 on_altstack=3 flags_after=0
+thread: handler_ran_in_target=1
+eintr: read=-1 eintr=1 hits=1
+eintr: nanosleep=-1 eintr=1
+timer: rc=0 hits=1 signo_is_rtmin=1 code_is_timer=1 value=77
+siglongjmp: returned=12 usr2_unblocked=1
+context: seen_x19=0xabcdef after=0x1234 fpsimd=1
+exit=42

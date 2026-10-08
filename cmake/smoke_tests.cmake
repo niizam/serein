@@ -79,6 +79,36 @@ if(BB_AARCH64_CC)
       COMMAND sh -c "\"$0\" \"$1\" | diff -u \"$2\" -"
               ${BB_QEMU_AARCH64} ${CMAKE_BINARY_DIR}/guest/insn_selftest_arm64 ${_selftest_expected})
   endif()
+
+  # M3 suite (tests/m3/): static glibc programs exercising threads, signals,
+  # memory mapping, futexes and file I/O. Each must print exactly its golden
+  # .expected file (stdout + "exit=N"), produced by qemu-aarch64 and checked
+  # against qemu-aarch64.
+  function(bb_arm64_m3_test name)
+    set(src ${CMAKE_SOURCE_DIR}/tests/m3/${name}.c)
+    set(out ${CMAKE_BINARY_DIR}/guest/m3_${name})
+    add_custom_command(OUTPUT ${out}
+      COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/guest
+      COMMAND ${BB_AARCH64_CC} -O2 -static -pthread -Wall ${src} -o ${out}
+      DEPENDS ${src}
+      COMMENT "guest program m3_${name}"
+      VERBATIM)
+    add_custom_target(guest_m3_${name} ALL DEPENDS ${out})
+    set(check "\"$0\" \"$1\" \"$2\" | diff -u \"$3\" -")
+    add_test(NAME arm64_m3_${name}
+      COMMAND sh -c "${check}" ${CMAKE_SOURCE_DIR}/tests/m3/run_guest.sh
+              $<TARGET_FILE:bb_program_runner_arm64> ${out} ${CMAKE_SOURCE_DIR}/tests/m3/${name}.expected)
+    set_tests_properties(arm64_m3_${name} PROPERTIES TIMEOUT 120)
+    if(BB_QEMU_AARCH64)
+      add_test(NAME arm64_m3_${name}_qemu
+        COMMAND sh -c "${check}" ${CMAKE_SOURCE_DIR}/tests/m3/run_guest.sh
+                ${BB_QEMU_AARCH64} ${out} ${CMAKE_SOURCE_DIR}/tests/m3/${name}.expected)
+    endif()
+  endfunction()
+
+  foreach(t threads signals)
+    bb_arm64_m3_test(${t})
+  endforeach()
 else()
   message(STATUS "aarch64-linux-gnu-gcc not found: arm64 smoke test disabled")
 endif()
