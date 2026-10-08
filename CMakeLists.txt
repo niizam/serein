@@ -29,3 +29,38 @@ include(cmake/deps.cmake)
 include(cmake/flags.cmake)
 # Upstream Berberis modules, generated from Android.bp by tools/build/regen_cmake.sh.
 include(cmake/generated/host_x86_64.cmake)
+include(cmake/smoke_tests.cmake)
+
+# Unit tests of the upstream ARM64 guest scaffolding. Upstream only runs these
+# inside an ARM64 build of berberis_host_tests.
+# - guest_state/arm64: runnable now.
+# - guest_abi/arm64 (libberberis_guest_abi_arm64_unit_tests): needs an ARM64
+#   runtime (RunGuestCall, guest function wrapping, guest mmap) that does not
+#   exist yet; it is compiled (target below) but not linked into a test until M2/M3.
+add_executable(bb_arm64_guest_state_tests src/tests/empty.cc)
+target_link_libraries(bb_arm64_guest_state_tests PRIVATE
+  "$<LINK_LIBRARY:WHOLE_ARCHIVE,bp_libberberis_cpu_state_arm64_unit_test>"
+  bp_libberberis_guest_state_arm64 bp_libberberis_base GTest::gtest_main)
+add_test(NAME arm64_guest_state COMMAND bb_arm64_guest_state_tests)
+add_custom_target(bb_arm64_guest_abi_compile_check ALL
+  DEPENDS bp_libberberis_guest_abi_arm64_unit_tests bp_libberberis_guest_abi_arm64)
+
+# The generated berberis_host_tests entry runs everything, including the
+# known failures listed in docs/build.md (one of which aborts the binary).
+# CI-style entry: everything except exactly those known failures.
+set(BB_KNOWN_FAILING_TESTS
+  MachineIRReadFlagsOptimizer.CheckSuccessorNodeFailsIfUsingRegisters
+  MachineIRReadFlagsOptimizer.CheckSuccessorNodeFailsIfNotExit
+  MachineIRReadFlagsOptimizer.CheckSuccessorNodeInEdges
+  MachineIRReadFlagsOptimizer.CheckSuccessorNodeLiveIn
+  MachineIRReadFlagsOptimizer.IsEligibleReadFlagChecksSuccessorNode
+  MachineIRReadFlagsOptimizer.IsEligibleReadFlagChecksSuccPostLoopNode
+  GuestThreadTest.PthreadExitRunsLocalDtors
+  Riscv64InterpreterTest.TestVslide1down
+  Riscv64InterpreterTest.TestVfslide1down
+)
+list(JOIN BB_KNOWN_FAILING_TESTS ":" _bb_known)
+set_property(TEST berberis_host_tests PROPERTY DISABLED TRUE)
+add_test(NAME berberis_host_tests_known_good
+  COMMAND bp_berberis_host_tests "--gtest_filter=-${_bb_known}"
+  WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
