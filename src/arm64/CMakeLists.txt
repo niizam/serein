@@ -32,3 +32,9 @@ target_link_libraries(bb_interpreter_arm64
 add_executable(bb_arm64_interpreter_tests interpreter/interpreter_test.cc)
 target_link_libraries(bb_arm64_interpreter_tests PRIVATE bb_interpreter_arm64 GTest::gtest_main)
 add_test(NAME arm64_interpreter COMMAND bb_arm64_interpreter_tests)
+
+# ---- program runner (static executables, M2 shape; see docs/arm64-port.md) ----
+add_executable(bb_program_runner_arm64 program_runner/main.cc)
+set_target_properties(bb_program_runner_arm64 PROPERTIES OUTPUT_NAME berberis_program_runner_arm64)
+target_link_libraries(bb_program_runner_arm64 PRIVATE
+  bb_interpreter_arm64 bp_libberberis_tinyloader bp_libberberis_guest_state_arm64 bp_libberberis_base)

@@ -36,6 +36,8 @@ else()
 endif()
 
 if(BB_AARCH64_CC)
-  # Built now so it is ready for the ARM64 runner (M2); no runner yet.
   bb_guest_program(hello_nolibc_arm64 ${BB_AARCH64_CC})
+  bb_smoke_test(smoke_arm64_hello bb_program_runner_arm64 hello_nolibc_arm64)
+else()
+  message(STATUS "aarch64-linux-gnu-gcc not found: arm64 smoke test disabled")
 endif()
