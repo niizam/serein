@@ -662,6 +662,32 @@ TEST_F(Arm64InterpreterTest, SystemRegisters) {
   Run({0xd503201f, 0xd5033bbf, 0xd5033fdf, 0xd5033f5f});  // nop; dmb ish; isb; clrex
 }
 
+TEST_F(Arm64InterpreterTest, FpControlAndIdRegisters) {
+  X(1) = 0xffffffffffffffff;
+  Run({0xd51b4401, 0xd53b4400});  // msr fpcr, x1; mrs x0, fpcr
+  EXPECT_EQ(X(0), 0x07c00000u);    // only AHP, DN, FZ, RMode stick
+  X(3) = 0xffffffff;
+  Run({0xd51b4423, 0xd53b4422});  // msr fpsr, x3; mrs x2, fpsr
+  EXPECT_EQ(X(2), 0x0800009fu);    // QC + cumulative exception flags
+  Run({0xd53b00e4, 0xd53b0025, 0xd5380006});  // mrs dczid_el0, ctr_el0, midr_el1
+  EXPECT_EQ(X(4), 4u);
+  EXPECT_EQ(X(5), 0x8444c004u);
+  EXPECT_EQ(X(6), 0x000f0000u);
+}
+
+TEST_F(Arm64InterpreterTest, CacheMaintenance) {
+  alignas(64) uint8_t block[192];
+  memset(block, 0xaa, sizeof(block));
+  X(7) = ToGuestAddr(&block[64 + 13]);  // any address inside the block
+  Run({0xd50b7427});  // dc zva, x7
+  for (int i = 0; i < 192; i++) {
+    EXPECT_EQ(block[i], (i >= 64 && i < 128) ? 0 : 0xaa) << i;
+  }
+  X(8) = X(12) = ToGuestAddr(block);
+  Run({0xd50b7b28, 0xd50b752c});  // dc cvau, x8; ic ivau, x12: no effect
+  EXPECT_EQ(block[0], 0xaa);
+}
+
 TEST_F(Arm64InterpreterTest, Syscall) {
   X(8) = 172;  // getpid
   Run({0xd4000001});  // svc #0

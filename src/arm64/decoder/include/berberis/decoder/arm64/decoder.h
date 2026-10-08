@@ -131,11 +131,32 @@ struct BarrierArgs {  // CLREX, DSB, DMB, ISB
   uint8_t crm;  // barrier option / CLREX immediate
 };
 
-enum class SysReg : uint8_t { kNzcv, kTpidrEl0 };
+enum class SysReg : uint8_t {
+  kNzcv,
+  kFpcr,
+  kFpsr,
+  kTpidrEl0,
+  // Read-only (MSR is UNDEFINED):
+  kDczidEl0,
+  kCtrEl0,
+  kMidrEl1,  // EL1 register; Linux emulates EL0 reads (HWCAP_CPUID)
+};
 
 struct SystemRegisterArgs {  // MRS, MSR (register)
   bool read;  // MRS
   SysReg reg;
+  uint8_t rt;
+};
+
+enum class CacheOp : uint8_t {
+  kDcZva,     // zero a DCZID_EL0-sized block
+  kDcClean,   // DC CVAC, CVAU, CVAP, CVADP
+  kDcCleanInvalidate,  // DC CIVAC
+  kIcInvalidate,       // IC IVAU
+};
+
+struct CacheOpArgs {  // DC/IC operations permitted at EL0 (SYS aliases)
+  CacheOp op;
   uint8_t rt;
 };
 
@@ -619,14 +640,57 @@ class Decoder {
         case 0xda10:  // op0=3 op1=3 CRn=4 CRm=2 op2=0
           reg = SysReg::kNzcv;
           break;
+        case 0xda20:  // op0=3 op1=3 CRn=4 CRm=4 op2=0
+          reg = SysReg::kFpcr;
+          break;
+        case 0xda21:  // op0=3 op1=3 CRn=4 CRm=4 op2=1
+          reg = SysReg::kFpsr;
+          break;
         case 0xde82:  // op0=3 op1=3 CRn=13 CRm=0 op2=2
           reg = SysReg::kTpidrEl0;
+          break;
+        case 0xd807:  // op0=3 op1=3 CRn=0 CRm=0 op2=7
+          reg = SysReg::kDczidEl0;
+          break;
+        case 0xd801:  // op0=3 op1=3 CRn=0 CRm=0 op2=1
+          reg = SysReg::kCtrEl0;
+          break;
+        case 0xc000:  // op0=3 op1=0 CRn=0 CRm=0 op2=0
+          reg = SysReg::kMidrEl1;
           break;
         default:
           return consumer_->Undefined();
       }
-      return consumer_->SystemRegister(
-          SystemRegisterArgs{.read = Bit(21), .reg = reg, .rt = Reg(0)});
+      bool read = Bit(21);
+      if (!read && reg >= SysReg::kDczidEl0) {
+        return consumer_->Undefined();
+      }
+      return consumer_->SystemRegister(SystemRegisterArgs{.read = read, .reg = reg, .rt = Reg(0)});
+    }
+    // SYS with op0=01 (L=0): the DC/IC operations EL0 may use.
+    // Bits [18:5] are op1:CRn:CRm:op2.
+    if ((insn_ & 0xfff80000) == 0xd5080000) {
+      CacheOp op;
+      switch (Bits(18, 5)) {
+        case 0x1ba1:  // DC ZVA: op1=3 CRn=7 CRm=4 op2=1
+          op = CacheOp::kDcZva;
+          break;
+        case 0x1bd1:  // DC CVAC
+        case 0x1bd9:  // DC CVAU
+        case 0x1be1:  // DC CVAP
+        case 0x1be9:  // DC CVADP
+          op = CacheOp::kDcClean;
+          break;
+        case 0x1bf1:  // DC CIVAC
+          op = CacheOp::kDcCleanInvalidate;
+          break;
+        case 0x1ba9:  // IC IVAU: op1=3 CRn=7 CRm=5 op2=1
+          op = CacheOp::kIcInvalidate;
+          break;
+        default:  // EL1 operations (IC IALLU, DC IVAC, ...), TLBI, AT, ...
+          return consumer_->Undefined();
+      }
+      return consumer_->CacheMaintenance(CacheOpArgs{.op = op, .rt = Reg(0)});
     }
     return consumer_->Undefined();
   }

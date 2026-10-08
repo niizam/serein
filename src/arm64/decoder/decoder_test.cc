@@ -29,6 +29,7 @@ using AnyArgs = std::variant<std::monostate,
                              ExceptionArgs,
                              BarrierArgs,
                              SystemRegisterArgs,
+                             CacheOpArgs,
                              LoadLiteralArgs,
                              LoadStoreImmArgs,
                              LoadStoreRegArgs,
@@ -69,6 +70,7 @@ class Recorder {
   void Brk(const ExceptionArgs& a) { Record("Brk", a); }
   void Barrier(const BarrierArgs& a) { Record("Barrier", a); }
   void SystemRegister(const SystemRegisterArgs& a) { Record("SystemRegister", a); }
+  void CacheMaintenance(const CacheOpArgs& a) { Record("CacheMaintenance", a); }
   void LoadLiteral(const LoadLiteralArgs& a) { Record("LoadLiteral", a); }
   void LoadStoreImm(const LoadStoreImmArgs& a) { Record("LoadStoreImm", a); }
   void LoadStoreReg(const LoadStoreRegArgs& a) { Record("LoadStoreReg", a); }
@@ -292,7 +294,46 @@ TEST(Arm64Decoder, ExceptionAndSystem) {
   sr = DecodeAs<SystemRegisterArgs>(0xd51b4204, "SystemRegister");  // msr nzcv, x4
   EXPECT_FALSE(sr.read);
   EXPECT_EQ(sr.rt, 4);
-  EXPECT_EQ(DecodeName(0xd53b4400), "Undefined");  // mrs x0, fpcr (not yet)
+  struct {
+    uint32_t insn;
+    SysReg reg;
+    bool read;
+  } kRegs[] = {
+      {0xd53b4400, SysReg::kFpcr, true},       // mrs x0, fpcr
+      {0xd51b4401, SysReg::kFpcr, false},      // msr fpcr, x1
+      {0xd53b4422, SysReg::kFpsr, true},       // mrs x2, fpsr
+      {0xd51b4423, SysReg::kFpsr, false},      // msr fpsr, x3
+      {0xd53b00e4, SysReg::kDczidEl0, true},   // mrs x4, dczid_el0
+      {0xd53b0025, SysReg::kCtrEl0, true},     // mrs x5, ctr_el0
+      {0xd5380006, SysReg::kMidrEl1, true},    // mrs x6, midr_el1
+  };
+  for (auto t : kRegs) {
+    sr = DecodeAs<SystemRegisterArgs>(t.insn, "SystemRegister");
+    EXPECT_EQ(sr.reg, t.reg) << std::hex << t.insn;
+    EXPECT_EQ(sr.read, t.read) << std::hex << t.insn;
+  }
+  EXPECT_EQ(DecodeName(0xd51b0020), "Undefined");  // msr ctr_el0, x0 (read-only)
+  EXPECT_EQ(DecodeName(0xd53bd060), "Undefined");  // mrs x0, tpidrro_el0 (not modelled)
+
+  struct {
+    uint32_t insn;
+    CacheOp op;
+    uint8_t rt;
+  } kCacheOps[] = {
+      {0xd50b7427, CacheOp::kDcZva, 7},               // dc zva, x7
+      {0xd50b7b28, CacheOp::kDcClean, 8},             // dc cvau, x8
+      {0xd50b7a29, CacheOp::kDcClean, 9},             // dc cvac, x9
+      {0xd50b7e2a, CacheOp::kDcCleanInvalidate, 10},  // dc civac, x10
+      {0xd50b7c2b, CacheOp::kDcClean, 11},            // dc cvap, x11
+      {0xd50b752c, CacheOp::kIcInvalidate, 12},       // ic ivau, x12
+  };
+  for (auto t : kCacheOps) {
+    auto c = DecodeAs<CacheOpArgs>(t.insn, "CacheMaintenance");
+    EXPECT_EQ(c.op, t.op) << std::hex << t.insn;
+    EXPECT_EQ(c.rt, t.rt) << std::hex << t.insn;
+  }
+  EXPECT_EQ(DecodeName(0xd508751f), "Undefined");  // ic iallu (EL1)
+  EXPECT_EQ(DecodeName(0xd5087621), "Undefined");  // dc ivac (EL1)
 }
 
 TEST(Arm64Decoder, LoadLiteral) {

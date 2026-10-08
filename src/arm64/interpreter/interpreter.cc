@@ -107,6 +107,23 @@ uint32_t Crc32Update(uint32_t acc, uint64_t value, unsigned bytes, uint32_t refl
 constexpr uint32_t kCrc32Poly = 0xedb88320;   // 0x04C11DB7 reflected
 constexpr uint32_t kCrc32cPoly = 0x82f63b78;  // 0x1EDC6F41 reflected
 
+// System register values reported to the guest. See docs/arm64-port.md.
+// FPCR: AHP, DN, FZ, RMode are implemented; trap enables are RAZ/WI as on
+// most Arm cores; FZ16 and other later bits are RES0 in our profile.
+constexpr uint32_t kFpcrMask = 0x07c00000;
+// FPSR: cumulative flags IOC, DZC, OFC, UFC, IXC, IDC and QC.
+constexpr uint32_t kFpsrMask = 0x0800009f;
+// DC ZVA zeroes 64 bytes: DCZID_EL0.BS = log2(64 / 4) = 4, DZP = 0.
+constexpr uint64_t kDcZvaBlockSize = 64;
+constexpr uint64_t kDczidEl0 = 4;
+// CTR_EL0: RES1 bit 31, CWG = ERG = DminLine = IminLine = 4 (64 bytes),
+// L1Ip = PIPT, IDC = DIC = 0 (guests must clean/invalidate explicitly).
+constexpr uint64_t kCtrEl0 = 0x8444c004;
+// MIDR_EL1: implementer 0x00 ("reserved for software use"), architecture
+// 0xf (features in ID registers), part 0, revision 0. Claims no real CPU, so
+// guest libraries pick their generic code paths.
+constexpr uint64_t kMidrEl1 = 0x000f0000;
+
 uint64_t LoadValue(uint64_t addr, unsigned size) {
   uint64_t value = 0;
   memcpy(&value, ToHostAddr<const void>(addr), size);  // little-endian host
@@ -330,6 +347,29 @@ class Interpreter {
 
   void SystemRegister(const SystemRegisterArgs& args) {
     switch (args.reg) {
+      case SysReg::kFpcr:
+        if (args.read) {
+          SetReg(true, args.rt, cpu_.cached_fpcr);
+        } else {
+          cpu_.cached_fpcr = static_cast<uint32_t>(GetReg(true, args.rt)) & kFpcrMask;
+        }
+        break;
+      case SysReg::kFpsr:
+        if (args.read) {
+          SetReg(true, args.rt, cpu_.emulated_fpsr);
+        } else {
+          cpu_.emulated_fpsr = static_cast<uint32_t>(GetReg(true, args.rt)) & kFpsrMask;
+        }
+        break;
+      case SysReg::kDczidEl0:
+        SetReg(true, args.rt, kDczidEl0);
+        break;
+      case SysReg::kCtrEl0:
+        SetReg(true, args.rt, kCtrEl0);
+        break;
+      case SysReg::kMidrEl1:
+        SetReg(true, args.rt, kMidrEl1);
+        break;
       case SysReg::kNzcv:
         if (args.read) {
           SetReg(true, args.rt, uint64_t{GetNzcv()} << 28);
@@ -343,6 +383,24 @@ class Interpreter {
         } else {
           SetTlsAddr(*state_, GetReg(true, args.rt));
         }
+        break;
+    }
+  }
+
+  void CacheMaintenance(const CacheOpArgs& args) {
+    switch (args.op) {
+      case CacheOp::kDcZva: {
+        uint64_t addr = GetReg(true, args.rt) & ~uint64_t{kDcZvaBlockSize - 1};
+        memset(ToHostAddr<void>(addr), 0, kDcZvaBlockSize);
+        break;
+      }
+      case CacheOp::kDcClean:
+      case CacheOp::kDcCleanInvalidate:
+        // Coherent host memory: nothing to do.
+        break;
+      case CacheOp::kIcInvalidate:
+        // The interpreter always re-reads code. The JIT (M6) must invalidate
+        // translations here.
         break;
     }
   }
