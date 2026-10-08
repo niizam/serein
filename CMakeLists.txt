@@ -16,19 +16,16 @@ if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   message(FATAL_ERROR "Berberis requires clang (uses clang-only warnings and builtins)")
 endif()
 
-set(BERBERIS_GUEST "riscv64" CACHE STRING "Guest architecture: riscv64 (upstream smoke test) or arm64")
-set_property(CACHE BERBERIS_GUEST PROPERTY STRINGS riscv64 arm64)
 
 set(BB ${CMAKE_SOURCE_DIR}/third_party/berberis)
 set(NBS ${CMAKE_SOURCE_DIR}/third_party/native_bridge_support)
 set(BB_GEN ${CMAKE_BINARY_DIR}/gen)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
-include(cmake/flags.cmake)
+enable_testing()
+include(cmake/toolchain.cmake)
 include(cmake/helpers.cmake)
 include(cmake/deps.cmake)
-include(cmake/berberis_base.cmake)
-include(cmake/berberis_assembler.cmake)
-
-enable_testing()
-include(cmake/tests.cmake)
+include(cmake/flags.cmake)
+# Upstream Berberis modules, generated from Android.bp by tools/build/regen_cmake.sh.
+include(cmake/generated/host_x86_64.cmake)

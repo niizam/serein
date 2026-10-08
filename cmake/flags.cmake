@@ -1,12 +1,8 @@
 # Compiler flags mirroring Berberis's Soong defaults (third_party/berberis/Android.bp)
-# plus the global defines Soong adds to every host build.
+# plus a subset of Soong's global flags.
+# Berberis warning set and host shims. Included after cmake/deps.cmake so
+# that external dependencies (libbase, gtest) are not affected.
 
-# AOSP builds against libc++; Berberis relies on libc++ behaviour
-# (e.g. ArenaAllocator in std::basic_string, transitive includes).
-add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-stdlib=libc++>)
-add_link_options(-stdlib=libc++)
-
-add_compile_definitions(ANDROID)  # Soong defines ANDROID for host builds as well
 add_compile_options(
   -Wall -Werror -Wextra -Wmost -Wover-aligned -Wunused -Wimplicit-fallthrough
   -Werror=reorder-init-list -Wdefaulted-function-deleted
@@ -14,12 +10,14 @@ add_compile_options(
 # Subset of Soong's global clang flags (build/soong/cc/config/global.go) that
 # upstream code depends on.
 add_compile_options(-Wno-c99-designator)
+# Diagnostics newer than AOSP's clang that upstream code trips over.
+add_compile_options(-Wno-missing-designated-field-initializers -Wno-vla-cxx-extension
+  -Wno-deprecated-anon-enum-enum-conversion -Wno-cast-function-type-mismatch)
+# Keep visible but non-fatal: clang 21 flags variables upstream's clang doesn't.
+add_compile_options(-Wno-error=unused-variable)
 
-# Guest selection (berberis_defaults / berberis_arm64_defaults).
-if(BERBERIS_GUEST STREQUAL "riscv64")
-  set(BB_GUEST_DEFS NATIVE_BRIDGE_GUEST_ARCH_RISCV64 BERBERIS_GUEST_LP64=1)
-elseif(BERBERIS_GUEST STREQUAL "arm64")
-  set(BB_GUEST_DEFS NATIVE_BRIDGE_GUEST_ARCH_ARM64 BERBERIS_GUEST_LP64=1)
-else()
-  message(FATAL_ERROR "unsupported BERBERIS_GUEST=${BERBERIS_GUEST}")
-endif()
+# Host-only glibc compatibility shims.
+add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include ${CMAKE_SOURCE_DIR}/src/host_compat/include/host_compat_glibc.h>")
+
+# Guest selection is per module: Soong defaults (berberis_defaults,
+# berberis_arm64_defaults, ...) carry -DNATIVE_BRIDGE_GUEST_ARCH_* themselves.

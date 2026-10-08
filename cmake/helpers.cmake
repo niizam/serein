@@ -14,7 +14,7 @@ function(bb_genrule)
   endforeach()
   add_custom_command(
     OUTPUT ${outs}
-    COMMAND ${Python3_EXECUTABLE} ${G_TOOL} ${G_ARGS} ${outs} ${G_INPUTS} ${G_TRAILING_ARGS}
+    COMMAND ${Python3_EXECUTABLE} -B ${G_TOOL} ${G_ARGS} ${outs} ${G_INPUTS} ${G_TRAILING_ARGS}
     DEPENDS ${G_TOOL} ${G_TOOL_DEPS} ${G_INPUTS}
     COMMENT "genrule ${G_NAME}"
     VERBATIM)

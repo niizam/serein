@@ -19,11 +19,14 @@ add_library(bb_libbase STATIC
 target_include_directories(bb_libbase PUBLIC ${TP}/libbase/include)
 target_link_libraries(bb_libbase PUBLIC bb_liblog)
 # Upstream libbase is not built with Berberis's warning set.
-target_compile_options(bb_libbase PRIVATE -Wno-error -Wno-most -Wno-unused-parameter)
+# (Berberis warning flags are added after deps; see cmake/flags.cmake.)
+
+# JNI headers (libnativehelper include_jni).
+add_library(bb_jni_headers INTERFACE)
+target_include_directories(bb_jni_headers INTERFACE ${TP}/libnativehelper/include_jni)
+
+find_package(ZLIB REQUIRED)
 
 # gtest built from Ubuntu's bundled sources so it uses libc++ like the rest.
 set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
 add_subdirectory(/usr/src/googletest ${CMAKE_BINARY_DIR}/googletest EXCLUDE_FROM_ALL SYSTEM)
-foreach(t gtest gtest_main gmock gmock_main)
-  target_compile_options(${t} PRIVATE -Wno-error)
-endforeach()
