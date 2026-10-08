@@ -152,3 +152,15 @@ target_link_libraries(bb_program_runner_arm64 PRIVATE
 add_executable(bb_arm64_kernel_api_tests kernel_api/syscall_emulation_test.cc)
 target_link_libraries(bb_arm64_kernel_api_tests PRIVATE bb_kernel_api_arm64 bb_runtime_arm64 GTest::gtest_main)
 add_test(NAME arm64_kernel_api COMMAND bb_arm64_kernel_api_tests)
+
+# ---- upstream guest_abi/arm64 unit tests, on our runtime ----
+# Argument marshalling, plus host<->guest function wrappers that run small
+# guest functions through RunGuestCall and the interpreter. Main and
+# InitBerberis as upstream's test_utils/tests_main.cc. The two tests whose
+# guest code is FSUB wait for FP arithmetic (M4).
+add_executable(bb_arm64_guest_abi_tests ${BB}/test_utils/tests_main.cc)
+target_link_libraries(bb_arm64_guest_abi_tests PRIVATE
+  "$<LINK_LIBRARY:WHOLE_ARCHIVE,bp_libberberis_guest_abi_arm64_unit_tests>"
+  bb_runtime_arm64 bp_berberis_test_utils_headers GTest::gtest)
+add_test(NAME arm64_guest_abi COMMAND bb_arm64_guest_abi_tests
+  --gtest_filter=-GuestFunctionWrapperTest.Wrap2SubFloat:GuestFunctionWrapperTest.Wrap2SubDouble)
