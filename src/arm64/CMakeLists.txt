@@ -114,6 +114,7 @@ target_link_libraries(bb_kernel_api_arm64 PUBLIC
 add_library(bb_interpreter_arm64 STATIC
   interpreter/interpreter.cc
   interpreter/interpreter_simd.cc
+  interpreter/fp_arm64.cc
   interpreter/guest_memory_x86_64.cc)
 target_include_directories(bb_interpreter_arm64 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/interpreter/include)
 target_link_libraries(bb_interpreter_arm64
@@ -121,7 +122,7 @@ target_link_libraries(bb_interpreter_arm64
   PRIVATE bb_decoder_arm64 bb_kernel_api_arm64
   PUBLIC bb_runtime_primitives_arm64)
 
-add_executable(bb_arm64_interpreter_tests interpreter/interpreter_test.cc)
+add_executable(bb_arm64_interpreter_tests interpreter/interpreter_test.cc interpreter/fp_arm64_test.cc)
 target_link_libraries(bb_arm64_interpreter_tests PRIVATE bb_interpreter_arm64 bb_runtime_arm64 GTest::gtest_main)
 add_test(NAME arm64_interpreter COMMAND bb_arm64_interpreter_tests)
 
