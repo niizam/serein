@@ -1,0 +1,681 @@
+{
+  "License": [
+    "Copyright (C) 2023 The Android Open Source Project",
+    "",
+    "Licensed under the Apache License, Version 2.0 (the “License”);",
+    "you may not use this file except in compliance with the License.",
+    "You may obtain a copy of the License at",
+    "",
+    "     http://www.apache.org/licenses/LICENSE-2.0",
+    "",
+    "Unless required by applicable law or agreed to in writing, software",
+    "distributed under the License is distributed on an “AS IS” BASIS,",
+    "WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.",
+    "See the License for the specific language governing permissions and",
+    "limitations under the License."
+  ],
+  "insns": [
+    {
+      "name": "Adduw",
+      "args": [
+        { "class": "GeneralReg64", "usage": "use_def" },
+        { "class": "GeneralReg64", "usage": "use" }
+      ],
+      "asm": "MacroAdduw",
+      "mnemo": "MACRO_ADDUW"
+    },
+    {
+      "name": "Bext",
+      "args": [
+        { "class": "GeneralReg64", "usage": "def" },
+        { "class": "GeneralReg64", "usage": "use" },
+        { "class": "GeneralReg64", "usage": "use" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroBext",
+      "mnemo": "MACRO_BEXT"
+    },
+    {
+      "name": "CanonicalizeNanFloat32",
+      "args": [
+        { "class": "FpReg32", "usage": "def" },
+        { "class": "FpReg32", "usage": "use_def" }
+      ],
+      "asm": "MacroCanonicalizeNan<intrinsics::Float32>",
+      "mnemo": "MACRO_CANONICALIZE_F32"
+    },
+    {
+      "name": "CanonicalizeNanFloat32AVX",
+      "args": [
+        { "class": "FpReg32", "usage": "def" },
+        { "class": "FpReg32", "usage": "use_def" }
+      ],
+      "asm": "MacroCanonicalizeNanAVX<intrinsics::Float32>",
+      "mnemo": "MACRO_CANONICALIZE_F32"
+    },
+    {
+      "name": "CanonicalizeNanFloat64",
+      "args": [
+        { "class": "FpReg64", "usage": "def" },
+        { "class": "FpReg64", "usage": "use_def" }
+      ],
+      "asm": "MacroCanonicalizeNan<intrinsics::Float64>",
+      "mnemo": "MACRO_CANONICALIZE_F64"
+    },
+    {
+      "name": "CanonicalizeNanFloat64AVX",
+      "args": [
+        { "class": "FpReg64", "usage": "def" },
+        { "class": "FpReg64", "usage": "use_def" }
+      ],
+      "asm": "MacroCanonicalizeNanAVX<intrinsics::Float64>",
+      "mnemo": "MACRO_CANONICALIZE_F64"
+    },
+    {
+      "name": "ClzInt32",
+      "args": [
+        { "class": "GeneralReg32", "usage": "def" },
+        { "class": "GeneralReg32", "usage": "use" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroClz<int32_t>",
+      "mnemo": "CLZ_I32"
+    },
+    {
+      "name": "ClzInt64",
+      "args": [
+        { "class": "GeneralReg64", "usage": "def" },
+        { "class": "GeneralReg64", "usage": "use" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroClz<int64_t>",
+      "mnemo": "CLZ_I64"
+    },
+    {
+      "name": "CtzInt32",
+      "args": [
+        { "class": "GeneralReg32", "usage": "def" },
+        { "class": "GeneralReg32", "usage": "use" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroCtz<int32_t>",
+      "mnemo": "CTZ_I32"
+    },
+    {
+      "name": "CtzInt64",
+      "args": [
+        { "class": "GeneralReg64", "usage": "def" },
+        { "class": "GeneralReg64", "usage": "use" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroCtz<int64_t>",
+      "mnemo": "CTZ_I64"
+    },
+    {
+      "name": "DivInt8",
+      "args": [
+        { "class": "GeneralReg8", "usage": "use" },
+        { "class": "AX", "usage": "use_def" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroDiv<int8_t>",
+      "mnemo": "MACRO_DIV8"
+    },
+    {
+      "name": "DivInt16",
+      "args": [
+        { "class": "GeneralReg16", "usage": "use" },
+        { "class": "AX", "usage": "use_def" },
+        { "class": "DX", "usage": "def_early_clobber" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroDiv<int16_t>",
+      "mnemo": "MACRO_DIV16"
+    },
+    {
+      "name": "DivInt32",
+      "args": [
+        { "class": "GeneralReg32", "usage": "use" },
+        { "class": "EAX", "usage": "use_def" },
+        { "class": "EDX", "usage": "def_early_clobber" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroDiv<int32_t>",
+      "mnemo": "MACRO_DIV32"
+    },
+    {
+      "name": "DivInt64",
+      "args": [
+        { "class": "GeneralReg64", "usage": "use" },
+        { "class": "EAX", "usage": "use_def" },
+        { "class": "EDX", "usage": "def_early_clobber" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroDiv<int64_t>",
+      "mnemo": "MACRO_DIV64"
+    },
+    {
+      "name": "DivUInt8",
+      "args": [
+        { "class": "GeneralReg8", "usage": "use" },
+        { "class": "AX", "usage": "use_def" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroDiv<uint8_t>",
+      "mnemo": "MACRO_UDIV8"
+    },
+    {
+      "name": "DivUInt16",
+      "args": [
+        { "class": "GeneralReg16", "usage": "use" },
+        { "class": "AX", "usage": "use_def" },
+        { "class": "DX", "usage": "def_early_clobber" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroDiv<uint16_t>",
+      "mnemo": "MACRO_UDIV16"
+    },
+    {
+      "name": "DivUInt32",
+      "args": [
+        { "class": "GeneralReg32", "usage": "use" },
+        { "class": "EAX", "usage": "use_def" },
+        { "class": "EDX", "usage": "def_early_clobber" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroDiv<uint32_t>",
+      "mnemo": "MACRO_UDIV32"
+    },
+    {
+      "name": "DivUInt64",
+      "args": [
+        { "class": "GeneralReg64", "usage": "use" },
+        { "class": "EAX", "usage": "use_def" },
+        { "class": "EDX", "usage": "def_early_clobber" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroDiv<uint64_t>",
+      "mnemo": "MACRO_UDIV64"
+    },
+    {
+      "name": "MacroFCvtFloat32ToInt32",
+      "args": [
+        { "class": "GeneralReg64", "usage": "def" },
+        { "class": "FpReg64", "usage": "use_def" }
+      ],
+      "asm": "MacroFCvtFloatToInteger<int32_t, intrinsics::Float32>",
+      "mnemo": "MACRO_FCvtFloatToInteger"
+    },
+    {
+      "name": "MacroFCvtFloat32ToInt64",
+      "args": [
+        { "class": "GeneralReg64", "usage": "def" },
+        { "class": "FpReg64", "usage": "use_def" }
+      ],
+      "asm": "MacroFCvtFloatToInteger<int64_t, intrinsics::Float32>",
+      "mnemo": "MACRO_FCvtFloatToInteger"
+    },
+    {
+      "name": "MacroFCvtFloat64ToInt32",
+      "args": [
+        { "class": "GeneralReg64", "usage": "def" },
+        { "class": "FpReg64", "usage": "use_def" }
+      ],
+      "asm": "MacroFCvtFloatToInteger<int32_t, intrinsics::Float64>",
+      "mnemo": "MACRO_FCvtFloatToInteger"
+    },
+    {
+      "name": "MacroFCvtFloat64ToInt64",
+      "args": [
+        { "class": "GeneralReg64", "usage": "def" },
+        { "class": "FpReg64", "usage": "use_def" }
+      ],
+      "asm": "MacroFCvtFloatToInteger<int64_t, intrinsics::Float64>",
+      "mnemo": "MACRO_FCvtFloatToInteger"
+    },
+    {
+      "name": "MacroFeGetExceptionsTranslate",
+      "args": [
+        { "class": "Mem32", "usage": "def_early_clobber" },
+        { "class": "RAX", "usage": "def" }
+      ],
+      "asm": "MacroFeGetExceptionsTranslate",
+      "mnemo": "MACRO_FE_GET_EXCEPTIONS"
+    },
+    {
+      "name": "MacroFeSetExceptionsAndRoundImmTranslate",
+      "args": [
+        { "class": "MemX87", "usage": "def_early_clobber" },
+        { "class": "Imm8" }
+      ],
+      "asm": "MacroFeSetExceptionsAndRoundImmTranslate",
+      "mnemo": "MACRO_FE_SET_EXCEPTIONS_AND_ROUND"
+    },
+    {
+      "name": "MacroFeSetExceptionsAndRoundTranslate",
+      "args": [
+        { "class": "GeneralReg64", "usage": "use" },
+        { "class": "MemX87", "usage": "def_early_clobber" },
+        { "class": "GeneralReg8", "usage": "def" },
+        { "class": "CL", "usage": "use" }
+      ],
+      "asm": "MacroFeSetExceptionsAndRoundTranslate",
+      "mnemo": "MACRO_FE_SET_EXCEPTIONS_AND_ROUND"
+    },
+    {
+      "name": "MacroFeSetExceptionsImmTranslate",
+      "args": [
+        { "class": "MemX87", "usage": "def_early_clobber" },
+        { "class": "Imm8" }
+      ],
+      "asm": "MacroFeSetExceptionsImmTranslate",
+      "mnemo": "MACRO_FE_SET_EXCEPTIONS"
+    },
+    {
+      "name": "MacroFeSetExceptionsTranslate",
+      "args": [
+        { "class": "GeneralReg64", "usage": "use" },
+        { "class": "MemX87", "usage": "def_early_clobber" },
+        { "class": "GeneralReg8", "usage": "def" }
+      ],
+      "asm": "MacroFeSetExceptionsTranslate",
+      "mnemo": "MACRO_FE_SET_EXCEPTIONS"
+    },
+    {
+      "name": "MacroFeSetRound",
+      "args": [
+        { "class": "GeneralReg64", "usage": "def_early_clobber" },
+        { "class": "Mem16", "usage": "def_early_clobber" },
+        { "class": "Mem32", "usage": "def_early_clobber" },
+        { "class": "CL", "usage": "use" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroFeSetRound",
+      "mnemo": "MACRO_FE_SET_ROUND"
+    },
+    {
+      "name": "MacroFeSetRoundImmTranslate",
+      "args": [
+        { "class": "Mem16", "usage": "def_early_clobber" },
+        { "class": "Mem32", "usage": "def_early_clobber" },
+        { "class": "Imm8" }
+      ],
+      "asm": "MacroFeSetRoundImmTranslate",
+      "mnemo": "MACRO_FE_SET_ROUND"
+    },
+    {
+      "name": "MacroFeqFloat32",
+      "args": [
+        { "class": "GeneralReg64", "usage": "def" },
+        { "class": "FpReg32", "usage": "use_def" },
+        { "class": "FpReg32", "usage": "use" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroFeq<intrinsics::Float32>",
+      "mnemo": "MACRO_FEQ_F32"
+    },
+    {
+      "name": "MacroFeqFloat32AVX",
+      "args": [
+        { "class": "GeneralReg64", "usage": "def" },
+        { "class": "FpReg32", "usage": "use" },
+        { "class": "FpReg32", "usage": "use" },
+        { "class": "FpReg32", "usage": "def" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroFeqAVX<intrinsics::Float32>",
+      "mnemo": "MACRO_FEQ_F32"
+    },
+    {
+      "name": "MacroFeqFloat64",
+      "args": [
+        { "class": "GeneralReg64", "usage": "def" },
+        { "class": "FpReg64", "usage": "use_def" },
+        { "class": "FpReg64", "usage": "use" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroFeq<intrinsics::Float64>",
+      "mnemo": "MACRO_FEQ_F64"
+    },
+    {
+      "name": "MacroFeqFloat64AVX",
+      "args": [
+        { "class": "GeneralReg64", "usage": "def" },
+        { "class": "FpReg64", "usage": "use" },
+        { "class": "FpReg64", "usage": "use" },
+        { "class": "FpReg64", "usage": "def" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroFeqAVX<intrinsics::Float64>",
+      "mnemo": "MACRO_FEQ_F64"
+    },
+    {
+      "name": "MacroFleFloat32",
+      "args": [
+        { "class": "GeneralReg64", "usage": "def" },
+        { "class": "FpReg32", "usage": "use_def" },
+        { "class": "FpReg32", "usage": "use" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroFle<intrinsics::Float32>",
+      "mnemo": "MACRO_FLE_F32"
+    },
+    {
+      "name": "MacroFleFloat32AVX",
+      "args": [
+        { "class": "GeneralReg64", "usage": "def" },
+        { "class": "FpReg32", "usage": "use" },
+        { "class": "FpReg32", "usage": "use" },
+        { "class": "FpReg32", "usage": "def" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroFleAVX<intrinsics::Float32>",
+      "mnemo": "MACRO_FLE_F32"
+    },
+    {
+      "name": "MacroFleFloat64",
+      "args": [
+        { "class": "GeneralReg64", "usage": "def" },
+        { "class": "FpReg64", "usage": "use_def" },
+        { "class": "FpReg64", "usage": "use" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroFle<intrinsics::Float64>",
+      "mnemo": "MACRO_FLE_F64"
+    },
+    {
+      "name": "MacroFleFloat64AVX",
+      "args": [
+        { "class": "GeneralReg64", "usage": "def" },
+        { "class": "FpReg64", "usage": "use" },
+        { "class": "FpReg64", "usage": "use" },
+        { "class": "FpReg64", "usage": "def" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroFleAVX<intrinsics::Float64>",
+      "mnemo": "MACRO_FLE_F64"
+    },
+    {
+      "name": "MacroFltFloat32",
+      "args": [
+        { "class": "GeneralReg64", "usage": "def" },
+        { "class": "FpReg32", "usage": "use_def" },
+        { "class": "FpReg32", "usage": "use" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroFlt<intrinsics::Float32>",
+      "mnemo": "MACRO_FLT_F32"
+    },
+    {
+      "name": "MacroFltFloat32AVX",
+      "args": [
+        { "class": "GeneralReg64", "usage": "def" },
+        { "class": "FpReg32", "usage": "use" },
+        { "class": "FpReg32", "usage": "use" },
+        { "class": "FpReg32", "usage": "def" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroFltAVX<intrinsics::Float32>",
+      "mnemo": "MACRO_FLT_F32"
+    },
+    {
+      "name": "MacroFltFloat64",
+      "args": [
+        { "class": "GeneralReg64", "usage": "def" },
+        { "class": "FpReg64", "usage": "use_def" },
+        { "class": "FpReg64", "usage": "use" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroFlt<intrinsics::Float64>",
+      "mnemo": "MACRO_FLT_F64"
+    },
+    {
+      "name": "MacroFltFloat64AVX",
+      "args": [
+        { "class": "GeneralReg64", "usage": "def" },
+        { "class": "FpReg64", "usage": "use" },
+        { "class": "FpReg64", "usage": "use" },
+        { "class": "FpReg64", "usage": "def" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroFltAVX<intrinsics::Float64>",
+      "mnemo": "MACRO_FLT_F64"
+    },
+    {
+      "name": "MacroNanBoxFloat32",
+      "args": [
+        { "class": "FpReg64", "usage": "use_def" }
+      ],
+      "asm": "MacroNanBox<intrinsics::Float32>",
+      "mnemo": "MACRO_BOX_F32"
+    },
+    {
+      "name": "MacroNanBoxFloat32AVX",
+      "args": [
+        { "class": "FpReg64", "usage": "def" },
+        { "class": "FpReg32", "usage": "use" }
+      ],
+      "asm": "MacroNanBoxAVX<intrinsics::Float32>",
+      "mnemo": "MACRO_BOX_F32"
+    },
+    {
+      "name": "MacroUnboxNanFloat32",
+      "args": [
+        { "class": "FpReg32", "usage": "def" },
+        { "class": "FpReg64", "usage": "use_def" }
+      ],
+      "asm": "MacroUnboxNan<intrinsics::Float32>",
+      "mnemo": "MACRO_UNBOX_F32"
+    },
+    {
+      "name": "MacroUnboxNanFloat32AVX",
+      "args": [
+        { "class": "FpReg32", "usage": "def" },
+        { "class": "FpReg64", "usage": "use_def" }
+      ],
+      "asm": "MacroUnboxNanAVX<intrinsics::Float32>",
+      "mnemo": "MACRO_UNBOX_F32"
+    },
+    {
+      "name": "MaxInt64",
+      "args": [
+        { "class": "GeneralReg64", "usage": "def_early_clobber" },
+        { "class": "GeneralReg64", "usage": "use" },
+        { "class": "GeneralReg64", "usage": "use" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroMax<int64_t>",
+      "mnemo": "MACRO_MAX_I64"
+    },
+    {
+      "name": "MaxUInt64",
+      "args": [
+        { "class": "GeneralReg64", "usage": "def_early_clobber" },
+        { "class": "GeneralReg64", "usage": "use" },
+        { "class": "GeneralReg64", "usage": "use" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroMax<uint64_t>",
+      "mnemo": "MACRO_MAX_U64"
+    },
+    {
+      "name": "MinInt64",
+      "args": [
+        { "class": "GeneralReg64", "usage": "def_early_clobber" },
+        { "class": "GeneralReg64", "usage": "use" },
+        { "class": "GeneralReg64", "usage": "use" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroMin<int64_t>",
+      "mnemo": "MACRO_MIN_I64"
+    },
+    {
+      "name": "MinUInt64",
+      "args": [
+        { "class": "GeneralReg64", "usage": "def_early_clobber" },
+        { "class": "GeneralReg64", "usage": "use" },
+        { "class": "GeneralReg64", "usage": "use" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroMin<uint64_t>",
+      "mnemo": "MACRO_MIN_U64"
+    },
+    {
+      "name": "Orcb",
+      "args": [
+        { "class": "FpReg64", "usage": "use_def" }
+      ],
+      "asm": "MacroOrcb",
+      "mnemo": "MACRO_ORCB"
+    },
+    {
+      "name": "OrcbAVX",
+      "args": [
+        { "class": "FpReg64", "usage": "def" },
+        { "class": "FpReg64", "usage": "use" }
+      ],
+      "asm": "MacroOrcbAVX",
+      "mnemo": "MACRO_ORCB"
+    },
+    {
+      "name": "RemInt8",
+      "args": [
+        { "class": "GeneralReg8", "usage": "use" },
+        { "class": "AX", "usage": "use_def" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroRem<int8_t>",
+      "mnemo": "MACRO_REM8"
+    },
+    {
+      "name": "RemInt16",
+      "args": [
+        { "class": "GeneralReg16", "usage": "use" },
+        { "class": "AX", "usage": "use_def" },
+        { "class": "DX", "usage": "def_early_clobber" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroRem<int16_t>",
+      "mnemo": "MACRO_REM16"
+    },
+    {
+      "name": "RemInt32",
+      "args": [
+        { "class": "GeneralReg32", "usage": "use" },
+        { "class": "EAX", "usage": "use_def" },
+        { "class": "EDX", "usage": "def_early_clobber" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroRem<int32_t>",
+      "mnemo": "MACRO_REM32"
+    },
+    {
+      "name": "RemInt64",
+      "args": [
+        { "class": "GeneralReg64", "usage": "use" },
+        { "class": "EAX", "usage": "use_def" },
+        { "class": "EDX", "usage": "def_early_clobber" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroRem<int64_t>",
+      "mnemo": "MACRO_REM64"
+    },
+    {
+      "name": "RemUInt8",
+      "args": [
+        { "class": "GeneralReg8", "usage": "use" },
+        { "class": "AX", "usage": "use_def" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroRem<uint8_t>",
+      "mnemo": "MACRO_UREM8"
+    },
+    {
+      "name": "RemUInt16",
+      "args": [
+        { "class": "GeneralReg16", "usage": "use" },
+        { "class": "AX", "usage": "use_def" },
+        { "class": "DX", "usage": "def_early_clobber" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroRem<uint16_t>",
+      "mnemo": "MACRO_UREM16"
+    },
+    {
+      "name": "RemUInt32",
+      "args": [
+        { "class": "GeneralReg32", "usage": "use" },
+        { "class": "EAX", "usage": "use_def" },
+        { "class": "EDX", "usage": "def_early_clobber" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroRem<uint32_t>",
+      "mnemo": "MACRO_UREM32"
+    },
+    {
+      "name": "RemUInt64",
+      "args": [
+        { "class": "GeneralReg64", "usage": "use" },
+        { "class": "EAX", "usage": "use_def" },
+        { "class": "EDX", "usage": "def_early_clobber" },
+        { "class": "FLAGS", "usage": "def" }
+      ],
+      "asm": "MacroRem<uint64_t>",
+      "mnemo": "MACRO_UREM64"
+    },
+    {
+      "name": "Sh1add",
+      "args": [
+        { "class": "GeneralReg64", "usage": "use_def" },
+        { "class": "GeneralReg64", "usage": "use" }
+      ],
+      "asm": "MacroSh1add",
+      "mnemo": "MACRO_SH1ADD"
+    },
+    {
+      "name": "Sh1adduw",
+      "args": [
+        { "class": "GeneralReg64", "usage": "use_def" },
+        { "class": "GeneralReg64", "usage": "use" }
+      ],
+      "asm": "MacroSh1adduw",
+      "mnemo": "MACRO_SH1ADDUW"
+    },
+    {
+      "name": "Sh2add",
+      "args": [
+        { "class": "GeneralReg64", "usage": "use_def" },
+        { "class": "GeneralReg64", "usage": "use" }
+      ],
+      "asm": "MacroSh2add",
+      "mnemo": "MACRO_SH2ADD"
+    },
+    {
+      "name": "Sh2adduw",
+      "args": [
+        { "class": "GeneralReg64", "usage": "use_def" },
+        { "class": "GeneralReg64", "usage": "use" }
+      ],
+      "asm": "MacroSh2adduw",
+      "mnemo": "MACRO_SH2ADDUW"
+    },
+    {
+      "name": "Sh3add",
+      "args": [
+        { "class": "GeneralReg64", "usage": "use_def" },
+        { "class": "GeneralReg64", "usage": "use" }
+      ],
+      "asm": "MacroSh3add",
+      "mnemo": "MACRO_SH3ADD"
+    },
+    {
+      "name": "Sh3adduw",
+      "args": [
+        { "class": "GeneralReg64", "usage": "use_def" },
+        { "class": "GeneralReg64", "usage": "use" }
+      ],
+      "asm": "MacroSh3adduw",
+      "mnemo": "MACRO_SH3ADDUW"
+    }
+  ]
+}

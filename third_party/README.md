@@ -1,0 +1,27 @@
+# Vendored upstream sources
+
+Unmodified snapshots (`git archive`) of Apache-2.0 AOSP projects. Local changes
+are made as separate, clearly described commits on top, so `git log -- third_party/<name>`
+shows exactly what we changed relative to upstream.
+
+| Directory | Upstream | Commit | Date |
+|---|---|---|---|
+| `berberis/` | https://android.googlesource.com/platform/frameworks/libs/binary_translation | `a88c2a7a2d39b0c26caed425b8e9c1a100157881` | 2025-03-27 |
+| `native_bridge_support/` | https://android.googlesource.com/platform/frameworks/libs/native_bridge_support | `b41bf84a958aad713dd7f1e3e0b9f39a03701b4d` | 2025-03-14 |
+| `libbase/` | https://android.googlesource.com/platform/system/libbase | `6d19b5c690fa4220c10e42c2326150bbd4d4b7bb` | 2025-03-26 |
+
+## Omitted from the snapshots
+
+- `native_bridge_support/android_api/*/proxy/api_*.json` (100 files, ~88 MB):
+  inputs to the trampoline generators. The generated
+  `trampolines_*-inl.h` files and stubs are kept. To regenerate, fetch them from
+  the pinned commit:
+
+  ```bash
+  git clone https://android.googlesource.com/platform/frameworks/libs/native_bridge_support
+  git -C native_bridge_support checkout b41bf84a958aad713dd7f1e3e0b9f39a03701b4d
+  ```
+
+## Updating
+
+Re-snapshot with `git archive` at a new commit, re-apply our commits, update this table.
