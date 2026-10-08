@@ -427,6 +427,38 @@ TEST_F(Arm64InterpreterTest, LoadsAndStores) {
   EXPECT_EQ(X(1), 101u);
 }
 
+// Linux runs EL0 with TBI: the top byte of a data address is ignored.
+TEST_F(Arm64InterpreterTest, TaggedAddresses) {
+  alignas(16) uint64_t mem[4] = {0x1111, 0, 0, 0};
+  X(2) = ToGuestAddr(mem) | (uint64_t{0xb4} << 56);
+  X(3) = 0x3333;
+  X(4) = 0x4444;
+  X(5) = 5;
+  Run({0xf9400041,    // ldr x1, [x2]
+       0xa9009043,    // stp x3, x4, [x2, #8]
+       0xf8e50046});  // ldaddal x5, x6, [x2]
+  EXPECT_EQ(X(1), 0x1111u);
+  EXPECT_EQ(mem[1], 0x3333u);
+  EXPECT_EQ(mem[2], 0x4444u);
+  EXPECT_EQ(X(6), 0x1111u);
+  EXPECT_EQ(mem[0], 0x1116u);
+  EXPECT_EQ(X(2) >> 56, 0xb4u);  // the register keeps its tag
+}
+
+// How an instruction ended, as the translator's run loop sees it.
+TEST_F(Arm64InterpreterTest, InsnResult) {
+  code_.assign({0x91000400,    // add x0, x0, #1
+                0x14000002,    // b .+8
+                0x91000400,
+                0xd4000001});  // svc #0
+  state_.cpu.insn_addr = ToGuestAddr(code_.data());
+  EXPECT_EQ(InterpretInsn(&state_), InsnResult::kNext);
+  EXPECT_EQ(InterpretInsn(&state_), InsnResult::kBranch);
+  X(8) = 172;  // getpid
+  EXPECT_EQ(InterpretInsn(&state_), InsnResult::kStop);
+  EXPECT_EQ(state_.cpu.insn_addr, ToGuestAddr(code_.data() + 4));
+}
+
 TEST_F(Arm64InterpreterTest, LoadStoreRegisterOffsetAndPairs) {
   uint32_t words[4] = {10, 11, 12, 13};
   X(2) = ToGuestAddr(&words[0]);
