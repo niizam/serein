@@ -11,3 +11,24 @@ target_include_directories(bb_decoder_arm64 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR
 add_executable(bb_arm64_decoder_tests decoder/decoder_test.cc)
 target_link_libraries(bb_arm64_decoder_tests PRIVATE bb_decoder_arm64 GTest::gtest_main)
 add_test(NAME arm64_decoder COMMAND bb_arm64_decoder_tests)
+
+# ---- runtime_primitives: UndefinedInsn() ----
+add_library(bb_runtime_primitives_arm64 STATIC runtime_primitives/interpret_helpers_arm64.cc)
+target_link_libraries(bb_runtime_primitives_arm64 PUBLIC
+  bp_libberberis_runtime_primitives_headers bp_libberberis_guest_state_arm64 bp_libberberis_base)
+
+# ---- kernel_api: temporary M2 syscall shim (replaced by kernel_api/arm64 in M3) ----
+add_library(bb_kernel_api_arm64 STATIC kernel_api/run_guest_syscall_arm64.cc)
+target_link_libraries(bb_kernel_api_arm64 PUBLIC
+  bp_libberberis_kernel_api_headers bp_libberberis_guest_state_arm64 bp_libberberis_base)
+
+# ---- interpreter ----
+add_library(bb_interpreter_arm64 STATIC interpreter/interpreter.cc)
+target_include_directories(bb_interpreter_arm64 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/interpreter/include)
+target_link_libraries(bb_interpreter_arm64
+  PUBLIC bp_libberberis_guest_state_arm64
+  PRIVATE bb_decoder_arm64 bb_runtime_primitives_arm64 bb_kernel_api_arm64)
+
+add_executable(bb_arm64_interpreter_tests interpreter/interpreter_test.cc)
+target_link_libraries(bb_arm64_interpreter_tests PRIVATE bb_interpreter_arm64 GTest::gtest_main)
+add_test(NAME arm64_interpreter COMMAND bb_arm64_interpreter_tests)
