@@ -3,23 +3,32 @@
 
 #include "berberis/interpreter/arm64/interpreter.h"
 
+#include <signal.h>
+
 #include <cstdint>
 #include <cstring>
 
 #include "berberis/decoder/arm64/decoder.h"
 #include "berberis/guest_state/guest_addr.h"
 #include "berberis/guest_state/guest_state.h"
+#include "berberis/runtime_primitives/arm64/synchronous_signal.h"
 
+#include "guest_memory.h"
 #include "interpreter_impl.h"
 
 namespace berberis {
 
 void InitInterpreter() {
-  // Faulty memory access recovery (guest SIGSEGV) arrives with M3.
+  arm64::InitGuestMemoryRecovery();
 }
 
 void InterpretInsn(ThreadState* state) {
   GuestAddr pc = state->cpu.insn_addr;
+  if (pc & 3) {
+    // PC alignment fault (e.g. after BR to a misaligned address).
+    RaiseSynchronousGuestSignal(SIGBUS, BUS_ADRALN, pc);
+    return;
+  }
   uint32_t insn;
   memcpy(&insn, ToHostAddr<const void>(pc), sizeof(insn));
 

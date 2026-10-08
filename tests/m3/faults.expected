@@ -1,0 +1,13 @@
+load: sig=11 maperr=1 addr_ok=1 pc_ok=1 dst_kept=1
+postidx: sig=11 pc_ok=1 base_kept=1
+store: sig=11 accerr=1 addr_ok=1 value_ok=1
+stp_q: sig=11 accerr=1 bytes=1122
+udf: sig=4 illopc=1 addr_ok=1 pc_ok=1
+brk: sig=5 brkpt=1 addr_ok=1 pc_ok=1
+ldxr: sig=7 adraln=1 addr_ok=1 pc_ok=1
+ldadd: sig=7 adraln=1 addr_ok=1 pc_ok=1
+misaligned_pc: sig=7 adraln=1 addr_ok=1 pc_ok=1
+noexec: sig=11 accerr=1 addr_ok=1 pc_ok=1
+overflow: sig=11 on_altstack=1
+unhandled: signaled=1 sig=11
+exit=42

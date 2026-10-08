@@ -25,8 +25,11 @@
 #include "berberis/guest_state/guest_addr.h"
 #include "berberis/guest_state/guest_state.h"
 #include "berberis/kernel_api/run_guest_syscall.h"
+#include "berberis/runtime_primitives/arm64/synchronous_signal.h"
 #include "berberis/runtime_primitives/interpret_helpers.h"
 #include "berberis/runtime_primitives/memory_region_reservation.h"
+
+#include "guest_memory.h"
 
 namespace berberis {
 
@@ -130,30 +133,10 @@ inline constexpr uint64_t kCtrEl0 = 0x8444c004;
 // guest libraries pick their generic code paths.
 inline constexpr uint64_t kMidrEl1 = 0x000f0000;
 
-inline uint64_t LoadValue(uint64_t addr, unsigned size) {
-  uint64_t value = 0;
-  memcpy(&value, ToHostAddr<const void>(addr), size);  // little-endian host
-  return value;
-}
-
-inline void StoreValue(uint64_t addr, uint64_t value, unsigned size) {
-  memcpy(ToHostAddr<void>(addr), &value, size);
-}
-
-// SIMD&FP register-sized accesses (1 to 16 bytes, zero-extended).
-inline __uint128_t LoadVector(uint64_t addr, unsigned size) {
-  __uint128_t value = 0;
-  memcpy(&value, ToHostAddr<const void>(addr), size);
-  return value;
-}
-
-inline void StoreVector(uint64_t addr, __uint128_t value, unsigned size) {
-  memcpy(ToHostAddr<void>(addr), &value, size);
-}
-
 // Atomic helpers on guest memory. All use sequentially consistent ordering:
 // x86 locked instructions are full barriers anyway, and it covers every
-// acquire/release variant. Accesses must be naturally aligned (as Arm requires).
+// acquire/release variant. Callers check alignment and probe the address
+// first (Interpreter::CheckAtomicAccess).
 
 template <typename T>
 T CompareAndSwapValue(uint64_t addr, T expected, T desired) {
@@ -349,7 +332,8 @@ class Interpreter {
   }
 
   void Brk(const ExceptionArgs&) {
-    raise(SIGTRAP);
+    // As the kernel reports a BRK it doesn't use itself.
+    RaiseSynchronousGuestSignal(SIGTRAP, TRAP_BRKPT, pc_);
     exception_raised_ = true;
   }
 
@@ -414,7 +398,12 @@ class Interpreter {
   void CacheMaintenance(const CacheOpArgs& args) {
     switch (args.op) {
       case CacheOp::kDcZva: {
+        // The aligned block lies within one page, so one probe covers it.
         uint64_t addr = GetReg(true, args.rt) & ~uint64_t{kDcZvaBlockSize - 1};
+        if (GuestProbeWrite(ToHostAddr<void>(addr))) {
+          exception_raised_ = true;
+          break;
+        }
         memset(ToHostAddr<void>(addr), 0, kDcZvaBlockSize);
         break;
       }
@@ -437,7 +426,7 @@ class Interpreter {
     uint64_t base = GetReg(true, args.rn);
     uint64_t addr = args.mode == IndexMode::kPostIndex ? base : base + args.offset;
     MemAccess(args.op, args.size_log2, args.rt, addr);
-    if (args.mode != IndexMode::kOffset) {
+    if (args.mode != IndexMode::kOffset && !exception_raised_) {
       SetReg(true, args.rn, base + args.offset);
     }
   }
@@ -455,15 +444,23 @@ class Interpreter {
       if (args.load) {
         __uint128_t first = LoadVector(addr, size);
         __uint128_t second = LoadVector(addr + size, size);
+        if (exception_raised_) {
+          return;
+        }
         cpu_.v[args.rt] = first;
         cpu_.v[args.rt2] = second;
       } else {
         StoreVector(addr, cpu_.v[args.rt], size);
-        StoreVector(addr + size, cpu_.v[args.rt2], size);
+        if (!exception_raised_) {
+          StoreVector(addr + size, cpu_.v[args.rt2], size);
+        }
       }
     } else if (args.load) {
       uint64_t first = LoadValue(addr, size);
       uint64_t second = LoadValue(addr + size, size);
+      if (exception_raised_) {
+        return;
+      }
       if (args.sign_extend) {
         first = SignExtend(first, 32);
         second = SignExtend(second, 32);
@@ -474,7 +471,12 @@ class Interpreter {
       uint64_t first = GetReg(true, args.rt);
       uint64_t second = GetReg(true, args.rt2);
       StoreValue(addr, first, size);
-      StoreValue(addr + size, second, size);
+      if (!exception_raised_) {
+        StoreValue(addr + size, second, size);
+      }
+    }
+    if (exception_raised_) {
+      return;
     }
     if (args.mode != IndexMode::kOffset) {
       SetReg(true, args.rn, base + args.offset);
@@ -490,6 +492,9 @@ class Interpreter {
         return StoreExclusive(args, addr);
       case OrderedOp::kLoadAcquire: {
         // Covers LDAR (RCsc) and LDAPR (RCpc); on x86 this is a plain load.
+        if (!CheckAtomicAccess(addr, 1u << args.size_log2, false)) {
+          return;
+        }
         uint64_t value = WithSize(args.size_log2, [&](auto t) -> uint64_t {
           return __atomic_load_n(ToHostAddr<decltype(t)>(addr), __ATOMIC_SEQ_CST);
         });
@@ -498,6 +503,9 @@ class Interpreter {
       case OrderedOp::kStoreRelease: {
         // A sequentially consistent store keeps STLR ordered before a later
         // LDAR, which x86's plain stores would not (store-load reordering).
+        if (!CheckAtomicAccess(addr, 1u << args.size_log2, true)) {
+          return;
+        }
         uint64_t value = GetReg(true, args.rt);
         WithSize(args.size_log2, [&](auto t) -> uint64_t {
           using T = decltype(t);
@@ -507,12 +515,19 @@ class Interpreter {
         return;
       }
       case OrderedOp::kCompareAndSwap:
+        // CAS faults even when the comparison fails (it's a write access).
+        if (!CheckAtomicAccess(addr, (1u << args.size_log2) * (args.pair ? 2 : 1), true)) {
+          return;
+        }
         return args.pair ? CompareAndSwapPair(args, addr) : CompareAndSwap(args, addr);
     }
   }
 
   void Atomic(const AtomicArgs& args) {
     uint64_t addr = GetReg(true, args.rn);
+    if (!CheckAtomicAccess(addr, 1u << args.size_log2, true)) {
+      return;
+    }
     uint64_t operand = GetReg(true, args.rs);
     uint64_t old = WithSize(args.size_log2, [&](auto t) -> uint64_t {
       using T = decltype(t);
@@ -849,20 +864,31 @@ class Interpreter {
       case MemOp::kStore:
         StoreValue(addr, GetReg(true, rt), size);
         break;
-      case MemOp::kLoad:
-        SetReg(true, rt, LoadValue(addr, size));
+      case MemOp::kLoad: {
+        uint64_t value = LoadValue(addr, size);
+        if (!exception_raised_) {
+          SetReg(true, rt, value);
+        }
         break;
+      }
       case MemOp::kLoadSigned32:
-        SetReg(false, rt, SignExtend(LoadValue(addr, size), size * 8));
+      case MemOp::kLoadSigned64: {
+        uint64_t value = LoadValue(addr, size);
+        if (!exception_raised_) {
+          SetReg(op == MemOp::kLoadSigned64, rt, SignExtend(value, size * 8));
+        }
         break;
-      case MemOp::kLoadSigned64:
-        SetReg(true, rt, SignExtend(LoadValue(addr, size), size * 8));
-        break;
+      }
       case MemOp::kPrefetch:
+        // Prefetches never fault.
         break;
-      case MemOp::kLoadFp:
-        cpu_.v[rt] = LoadVector(addr, size);
+      case MemOp::kLoadFp: {
+        __uint128_t value = LoadVector(addr, size);
+        if (!exception_raised_) {
+          cpu_.v[rt] = value;
+        }
         break;
+      }
       case MemOp::kStoreFp:
         StoreVector(addr, cpu_.v[rt], size);
         break;
@@ -873,6 +899,9 @@ class Interpreter {
   // it also covers 64-bit pairs). A store-exclusive succeeds if the granule
   // still holds the value seen by the load-exclusive.
   void LoadExclusive(const OrderedArgs& args, uint64_t addr) {
+    if (!CheckAtomicAccess(addr, (1u << args.size_log2) * (args.pair ? 2 : 1), false)) {
+      return;
+    }
     auto order = args.acquire ? std::memory_order_acquire : std::memory_order_relaxed;
     if (!args.pair) {
       uint64_t value = WithSize(args.size_log2, [&](auto t) -> uint64_t {
@@ -891,6 +920,9 @@ class Interpreter {
   }
 
   void StoreExclusive(const OrderedArgs& args, uint64_t addr) {
+    if (!CheckAtomicAccess(addr, (1u << args.size_log2) * (args.pair ? 2 : 1), true)) {
+      return;
+    }
     auto order = args.release ? std::memory_order_release : std::memory_order_relaxed;
     uint64_t first = GetReg(true, args.rt);
     uint64_t second = GetReg(true, args.rt2);
@@ -940,6 +972,66 @@ class Interpreter {
       SetReg(true, args.rs, static_cast<uint64_t>(old));
       SetReg(true, rs2, static_cast<uint64_t>(old >> 64));
     }
+  }
+
+  // ---- Guest memory ----
+  // On a fault the access returns 0 / does nothing and exception_raised_ is
+  // set; the guest signal is already queued (guest_memory.h). Instructions
+  // check exception_raised_ before writing registers or the base, so a
+  // faulting instruction has no effect and can be restarted.
+
+  uint64_t LoadValue(uint64_t addr, unsigned size) {
+    GuestLoadResult result = GuestLoad(ToHostAddr<const void>(addr), size);
+    if (result.faulted) {
+      exception_raised_ = true;
+    }
+    return result.value;
+  }
+
+  void StoreValue(uint64_t addr, uint64_t value, unsigned size) {
+    if (GuestStore(ToHostAddr<void>(addr), size, value)) {
+      exception_raised_ = true;
+    }
+  }
+
+  // SIMD&FP register-sized accesses (1 to 16 bytes, zero-extended). A 16-byte
+  // access is two 8-byte ones; Arm only makes each 64-bit half single-copy atomic.
+  __uint128_t LoadVector(uint64_t addr, unsigned size) {
+    if (size <= 8) {
+      return LoadValue(addr, size);
+    }
+    uint64_t low = LoadValue(addr, 8);
+    uint64_t high = exception_raised_ ? 0 : LoadValue(addr + 8, 8);
+    return low | (static_cast<__uint128_t>(high) << 64);
+  }
+
+  void StoreVector(uint64_t addr, __uint128_t value, unsigned size) {
+    if (size <= 8) {
+      return StoreValue(addr, static_cast<uint64_t>(value), size);
+    }
+    StoreValue(addr, static_cast<uint64_t>(value), 8);
+    if (!exception_raised_) {
+      StoreValue(addr + 8, static_cast<uint64_t>(value >> 64), 8);
+    }
+  }
+
+  // Exclusives, load-acquire/store-release and atomics are done with host
+  // atomics, which can't recover from a fault. So: the alignment fault Arm
+  // requires for them (SIGBUS/BUS_ADRALN; no FEAT_LSE2), then a probe that
+  // takes any translation or permission fault before the real access.
+  bool CheckAtomicAccess(uint64_t addr, unsigned size, bool write) {
+    if (addr & (size - 1)) {
+      RaiseSynchronousGuestSignal(SIGBUS, BUS_ADRALN, addr);
+      exception_raised_ = true;
+      return false;
+    }
+    bool faulted = write ? GuestProbeWrite(ToHostAddr<void>(addr))
+                         : GuestProbeRead(ToHostAddr<const void>(addr));
+    if (faulted) {
+      exception_raised_ = true;
+      return false;
+    }
+    return true;
   }
 
   ThreadState* state_;

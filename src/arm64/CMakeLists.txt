@@ -13,7 +13,8 @@ target_link_libraries(bb_arm64_decoder_tests PRIVATE bb_decoder_arm64 GTest::gte
 add_test(NAME arm64_decoder COMMAND bb_arm64_decoder_tests)
 
 # ---- runtime_primitives ----
-# Ours: UndefinedInsn, PC alignment, the AAPCS64 virtual call frame. Upstream,
+# Ours: UndefinedInsn and synchronous guest signals, PC alignment, the AAPCS64
+# virtual call frame. Upstream,
 # built against the ARM64 CPUState: the exclusive monitor. The guest-agnostic
 # rest (translation cache, host entries, signal queue, function wrappers) is
 # upstream's libberberis_runtime_primitives as generated for M1.
@@ -22,9 +23,12 @@ add_library(bb_runtime_primitives_arm64 STATIC
   runtime_primitives/checks_arm64.cc
   runtime_primitives/virtual_guest_call_frame_arm64.cc
   ${BB}/runtime_primitives/memory_region_reservation.cc)
+target_include_directories(bb_runtime_primitives_arm64 PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/runtime_primitives/include)
 target_link_libraries(bb_runtime_primitives_arm64 PUBLIC
   bp_libberberis_runtime_primitives bp_libberberis_runtime_primitives_headers
-  bp_libberberis_guest_state_arm64 bp_libberberis_base)
+  bp_libberberis_guest_os_primitives_headers bp_libberberis_guest_state_arm64
+  bp_libberberis_base)
 # 16-byte compare-and-exchange (exclusive pairs, CASP) inline as cmpxchg16b, as upstream does.
 target_compile_options(bb_runtime_primitives_arm64 PUBLIC -mcx16)
 
@@ -106,7 +110,10 @@ target_link_libraries(bb_kernel_api_arm64 PUBLIC
   bp_libberberis_instrument_headers bp_libberberis_base)
 
 # ---- interpreter ----
-add_library(bb_interpreter_arm64 STATIC interpreter/interpreter.cc interpreter/interpreter_simd.cc)
+add_library(bb_interpreter_arm64 STATIC
+  interpreter/interpreter.cc
+  interpreter/interpreter_simd.cc
+  interpreter/guest_memory_x86_64.cc)
 target_include_directories(bb_interpreter_arm64 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/interpreter/include)
 target_link_libraries(bb_interpreter_arm64
   PUBLIC bp_libberberis_guest_state_arm64

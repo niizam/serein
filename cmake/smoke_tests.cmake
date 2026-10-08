@@ -81,9 +81,10 @@ if(BB_AARCH64_CC)
   endif()
 
   # M3 suite (tests/m3/): static glibc programs exercising threads, signals,
-  # memory mapping, futexes and file I/O. Each must print exactly its golden
-  # .expected file (stdout + "exit=N"), produced by qemu-aarch64 and checked
-  # against qemu-aarch64.
+  # faults, memory mapping, futexes and file I/O. Each must print exactly its
+  # golden .expected file (stdout + "exit=N"), which follows the kernel and is
+  # produced by qemu-aarch64 (corrected where qemu diverges from Linux); see
+  # tools/test/m3_oracles.sh and docs/arm64-port.md section 6.
   function(bb_arm64_m3_test name)
     set(src ${CMAKE_SOURCE_DIR}/tests/m3/${name}.c)
     set(out ${CMAKE_BINARY_DIR}/guest/m3_${name})
@@ -100,13 +101,16 @@ if(BB_AARCH64_CC)
               $<TARGET_FILE:bb_program_runner_arm64> ${out} ${CMAKE_SOURCE_DIR}/tests/m3/${name}.expected)
     set_tests_properties(arm64_m3_${name} PROPERTIES TIMEOUT 120)
     if(BB_QEMU_AARCH64)
+      # With tests/m3/<name>.qemu-aarch64.args: only those sections, compared with our runner.
       add_test(NAME arm64_m3_${name}_qemu
-        COMMAND sh -c "${check}" ${CMAKE_SOURCE_DIR}/tests/m3/run_guest.sh
-                ${BB_QEMU_AARCH64} ${out} ${CMAKE_SOURCE_DIR}/tests/m3/${name}.expected)
+        COMMAND ${CMAKE_SOURCE_DIR}/tests/m3/check_oracle.sh ${BB_QEMU_AARCH64}
+                $<TARGET_FILE:bb_program_runner_arm64> ${out}
+                ${CMAKE_SOURCE_DIR}/tests/m3/${name}.expected
+                ${CMAKE_SOURCE_DIR}/tests/m3/${name}.qemu-aarch64.args)
     endif()
   endfunction()
 
-  foreach(t threads signals)
+  foreach(t threads signals faults)
     bb_arm64_m3_test(${t})
   endforeach()
 else()

@@ -763,35 +763,37 @@ void Interpreter::SimdOtherOp(const SimdArgs& args) {
 void Interpreter::SimdStruct(const SimdStructArgs& args) {
   const uint64_t base = GetReg(true, args.rn);
   const unsigned ebytes = 1u << args.size_log2;
+  // Loaded registers are committed only if no access faulted.
+  U128 values[4] = {};
+  unsigned nregs = 0;
   uint64_t offset = 0;
   if (args.single || args.replicate) {
-    for (unsigned s = 0; s < args.selem; s++, offset += ebytes) {
+    nregs = args.selem;
+    for (unsigned s = 0; s < args.selem && !exception_raised_; s++, offset += ebytes) {
       unsigned t = (args.rt + s) % 32;
       if (!args.load) {
         StoreValue(base + offset, GetLane(cpu_.v[t], args.size_log2, args.index), ebytes);
       } else if (args.single) {
-        cpu_.v[t] = SetLane(cpu_.v[t], args.size_log2, args.index, LoadValue(base + offset, ebytes));
+        values[s] = SetLane(cpu_.v[t], args.size_log2, args.index, LoadValue(base + offset, ebytes));
       } else {
         uint64_t x = LoadValue(base + offset, ebytes);
-        U128 value = 0;
         unsigned elements = (args.q ? 16 : 8) / ebytes;
         for (unsigned e = 0; e < elements; e++) {
-          value = SetLane(value, args.size_log2, e, x);
+          values[s] = SetLane(values[s], args.size_log2, e, x);
         }
-        cpu_.v[t] = value;
       }
     }
   } else {
     // ARM pseudocode order: for each register group r, each element e, each
     // structure member s. Loads replace the whole register (upper half zeroed for Q=0).
+    nregs = unsigned{args.rpt} * args.selem;
     const unsigned elements = (args.q ? 16 : 8) / ebytes;
-    U128 values[4] = {};
     for (unsigned r = 0; r < args.rpt; r++) {
       for (unsigned i = 0; i < args.selem; i++) {
         values[r + i] = args.load ? 0 : cpu_.v[(args.rt + r + i) % 32];
       }
-      for (unsigned e = 0; e < elements; e++) {
-        for (unsigned s = 0; s < args.selem; s++, offset += ebytes) {
+      for (unsigned e = 0; e < elements && !exception_raised_; e++) {
+        for (unsigned s = 0; s < args.selem && !exception_raised_; s++, offset += ebytes) {
           U128& v = values[r + s];
           if (args.load) {
             v = SetLane(v, args.size_log2, e, LoadValue(base + offset, ebytes));
@@ -801,10 +803,13 @@ void Interpreter::SimdStruct(const SimdStructArgs& args) {
         }
       }
     }
-    if (args.load) {
-      for (unsigned i = 0; i < unsigned{args.rpt} * args.selem; i++) {
-        cpu_.v[(args.rt + i) % 32] = values[i];
-      }
+  }
+  if (exception_raised_) {
+    return;
+  }
+  if (args.load) {
+    for (unsigned i = 0; i < nregs; i++) {
+      cpu_.v[(args.rt + i) % 32] = values[i];
     }
   }
   if (args.post_index) {
