@@ -61,7 +61,7 @@ for class in "$@"; do
   # isn't even consistent with itself there (rerun twice), the guest touched
   # one of the runtime's own mappings (guest and host share the address space
   # and host ASLR moves them; see docs/arm64-port.md): explained, reported,
-  # not a failure.
+  # not a failure. arm64_fuzz.c avoids the known case (the code pool).
   real=0
   if ! grep -q 'seed=' "$work/ours.txt"; then
     real=1

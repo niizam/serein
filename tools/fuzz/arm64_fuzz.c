@@ -573,6 +573,20 @@ static void sync_code(u64 start, u64 end) {
 
 // ---- Random state ----
 
+// Our runner shares its address space with the guest, and upstream maps its
+// host code pool with MAP_32BIT, i.e. somewhere in [1 GiB, 2 GiB) chosen by
+// ASLR. A load or store there would hit the runtime instead of faulting as
+// under qemu, differently from run to run. So for load/store classes no
+// register holds a value near that range at the start of a block (values
+// loaded there, e.g. 32-bit floats, would otherwise come back as bases).
+static void avoid_runtime_range(void) {
+  for (int i = 0; i < 31; i++) {
+    if (g_in.x[i] >= 0x3ff00000 && g_in.x[i] < 0x80100000) {
+      g_in.x[i] &= 0xfffff;
+    }
+  }
+}
+
 static const u64 kXSpecials[] = {
     0, 1, 2, 0x7f, 0x80, 0xff, 0x7fff, 0x8000, 0xffff, 0x7fffffff, 0x80000000, 0xffffffff,
     0x100000000, 0x7fffffffffffffff, 0x8000000000000000, 0xffffffffffffffff, 63, 64, 32, 31,
@@ -859,6 +873,9 @@ __attribute__((noreturn, used)) void c_start(long* sp) {
     } else {
       copy_state(&g_in, &g_out);
       random_state_partial(memory);
+    }
+    if (memory) {
+      avoid_runtime_range();
     }
     g_in.slot = slot;
     g_sig.signo = g_sig.code = g_sig.addr = 0;
