@@ -7,16 +7,17 @@ namespace berberis {
 
 void InitInterpreter();
 
+// How an instruction ended, for callers that keep interpreting.
+enum class InsnResult {
+  kNext,    // insn_addr advanced to the next instruction
+  kBranch,  // insn_addr set to a branch target
+  kStop,    // exception raised or syscall made: back to the dispatcher
+};
+
 // Executes the A64 instruction at state->cpu.insn_addr and advances
 // insn_addr, or sets it to the branch target. Undefined instructions raise
 // SIGILL (UndefinedInsn) and leave insn_addr unchanged.
-void InterpretInsn(ThreadState* state);
-
-// Executes instructions from state->cpu.insn_addr like InterpretInsn, and
-// keeps going with the next one until a branch, an exception, a syscall, a
-// pending signal, the end of the page, or a bounded number of instructions.
-// The dispatcher then continues from insn_addr.
-void InterpretRun(ThreadState* state);
+InsnResult InterpretInsn(ThreadState* state);
 
 }  // namespace berberis
 

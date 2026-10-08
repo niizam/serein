@@ -24,6 +24,7 @@
 #include "berberis/decoder/arm64/decoder.h"
 #include "berberis/guest_state/guest_addr.h"
 #include "berberis/guest_state/guest_state.h"
+#include "berberis/interpreter/arm64/interpreter.h"
 #include "berberis/kernel_api/run_guest_syscall.h"
 #include "berberis/runtime_primitives/arm64/synchronous_signal.h"
 #include "berberis/runtime_primitives/interpret_helpers.h"
@@ -211,10 +212,14 @@ class Interpreter {
     }
   }
 
-  // Whether the next instruction must go through the dispatcher: after a
-  // branch, an exception, or a syscall (which may have changed the memory
-  // map or queued signals).
-  bool EndsRun() const { return branch_taken_ || exception_raised_ || ends_run_; }
+  // A syscall may have changed the memory map or queued signals, so it ends
+  // a run of interpreted instructions like an exception does.
+  InsnResult Result() const {
+    if (exception_raised_ || ends_run_) {
+      return InsnResult::kStop;
+    }
+    return branch_taken_ ? InsnResult::kBranch : InsnResult::kNext;
+  }
 
   // ---- Decoder consumer interface ----
 
@@ -406,6 +411,9 @@ class Interpreter {
       case CacheOp::kDcZva: {
         // The aligned block lies within one page, so one probe covers it.
         uint64_t addr = GetReg(true, args.rt) & ~uint64_t{kDcZvaBlockSize - 1};
+        if (!PrepareDataAccess(addr, kDcZvaBlockSize)) {
+          break;
+        }
         if (GuestProbeWrite(ToHostAddr<void>(addr))) {
           exception_raised_ = true;
           break;
@@ -456,6 +464,9 @@ class Interpreter {
         cpu_.v[args.rt] = first;
         cpu_.v[args.rt2] = second;
       } else {
+        if (!ProbeStoreRange(addr, 2 * size)) {
+          return;
+        }
         StoreVector(addr, cpu_.v[args.rt], size);
         if (!exception_raised_) {
           StoreVector(addr + size, cpu_.v[args.rt2], size);
@@ -476,6 +487,9 @@ class Interpreter {
     } else {
       uint64_t first = GetReg(true, args.rt);
       uint64_t second = GetReg(true, args.rt2);
+      if (!ProbeStoreRange(addr, 2 * size)) {
+        return;
+      }
       StoreValue(addr, first, size);
       if (!exception_raised_) {
         StoreValue(addr + size, second, size);
@@ -987,9 +1001,38 @@ class Interpreter {
   // On a fault the access returns 0 / does nothing and exception_raised_ is
   // set; the guest signal is already queued (guest_memory.h). Instructions
   // check exception_raised_ before writing registers or the base, so a
-  // faulting instruction has no effect and can be restarted.
+  // faulting instruction has no effect and can be restarted. Once an access
+  // has faulted, the instruction's later accesses (the second register of a
+  // pair, ...) are skipped: they would queue a second signal for an
+  // instruction the guest sees fault once.
+
+  // Data addresses. Linux runs EL0 with TCR_EL1.TBI0 set, so the top byte of
+  // a data address is ignored (tagged pointers). Guest addresses are host
+  // addresses; what an x86-64 host can't map (2^47 and up, non-canonical)
+  // faults like an unmapped page here, without a host access: the host would
+  // report a #GP as SI_KERNEL with no address.
+  static constexpr uint64_t kTopByteMask = 0x00ffffffffffffff;
+  static constexpr uint64_t kHostAddressLimit = uint64_t{1} << 47;
+
+  // Untags addr; returns false and raises SIGSEGV/SEGV_MAPERR if the access
+  // can't be done.
+  bool PrepareDataAccess(uint64_t& addr, unsigned size) {
+    if (exception_raised_) {
+      return false;
+    }
+    addr &= kTopByteMask;
+    if (addr >= kHostAddressLimit || kHostAddressLimit - addr < size) {
+      RaiseSynchronousGuestSignal(SIGSEGV, SEGV_MAPERR, addr);
+      exception_raised_ = true;
+      return false;
+    }
+    return true;
+  }
 
   uint64_t LoadValue(uint64_t addr, unsigned size) {
+    if (!PrepareDataAccess(addr, size)) {
+      return 0;
+    }
     GuestLoadResult result = GuestLoad(ToHostAddr<const void>(addr), size);
     if (result.faulted) {
       exception_raised_ = true;
@@ -998,6 +1041,9 @@ class Interpreter {
   }
 
   void StoreValue(uint64_t addr, uint64_t value, unsigned size) {
+    if (!PrepareDataAccess(addr, size)) {
+      return;
+    }
     if (GuestStore(ToHostAddr<void>(addr), size, value)) {
       exception_raised_ = true;
     }
@@ -1018,20 +1064,46 @@ class Interpreter {
     if (size <= 8) {
       return StoreValue(addr, static_cast<uint64_t>(value), size);
     }
+    if (!ProbeStoreRange(addr, 16)) {
+      return;
+    }
     StoreValue(addr, static_cast<uint64_t>(value), 8);
     if (!exception_raised_) {
       StoreValue(addr + 8, static_cast<uint64_t>(value >> 64), 8);
     }
   }
 
+  // Stores done as several host stores (pairs, 16-byte vectors, structures)
+  // probe their whole range first, so that a fault leaves memory unchanged,
+  // as a single host store does. (Arm allows a partial write; qemu doesn't
+  // make one.) A range of at most 64 bytes spans at most two pages; a fault
+  // in the second one is reported at its first byte.
+  bool ProbeStoreRange(uint64_t addr, uint64_t size) {
+    if (!PrepareDataAccess(addr, size)) {
+      return false;
+    }
+    constexpr uint64_t kPageMask = ~uint64_t{4095};
+    uint64_t second_page = (addr + size - 1) & kPageMask;
+    if (GuestProbeWrite(ToHostAddr<void>(addr)) ||
+        (second_page > addr && GuestProbeWrite(ToHostAddr<void>(second_page)))) {
+      exception_raised_ = true;
+      return false;
+    }
+    return true;
+  }
+
   // Exclusives, load-acquire/store-release and atomics are done with host
   // atomics, which can't recover from a fault. So: the alignment fault Arm
   // requires for them (SIGBUS/BUS_ADRALN; no FEAT_LSE2), then a probe that
   // takes any translation or permission fault before the real access.
-  bool CheckAtomicAccess(uint64_t addr, unsigned size, bool write) {
+  // Untags addr for the caller's access.
+  bool CheckAtomicAccess(uint64_t& addr, unsigned size, bool write) {
     if (addr & (size - 1)) {
-      RaiseSynchronousGuestSignal(SIGBUS, BUS_ADRALN, addr);
+      RaiseSynchronousGuestSignal(SIGBUS, BUS_ADRALN, addr & kTopByteMask);
       exception_raised_ = true;
+      return false;
+    }
+    if (!PrepareDataAccess(addr, size)) {
       return false;
     }
     bool faulted = write ? GuestProbeWrite(ToHostAddr<void>(addr))

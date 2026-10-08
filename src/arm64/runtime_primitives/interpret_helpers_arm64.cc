@@ -7,6 +7,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cinttypes>
 #include <cstdint>
 #include <cstring>
@@ -34,7 +35,15 @@ void UndefinedInsn(GuestAddr pc) {
   const auto* addr = ToHostAddr<const void>(pc);
   uint32_t code;
   memcpy(&code, addr, sizeof(code));
-  ALOGE("Undefined arm64 instruction 0x%08" PRIx32 " at %p", code, addr);
+  // The first few are worth a log line (an app that dies of SIGILL); after
+  // that, programs that probe or fuzz instructions would flood the log.
+  static std::atomic<unsigned> logged{0};
+  constexpr unsigned kMaxLogged = 16;
+  unsigned count = logged.fetch_add(1, std::memory_order_relaxed);
+  if (count < kMaxLogged) {
+    ALOGE("Undefined arm64 instruction 0x%08" PRIx32 " at %p%s", code, addr,
+          count + 1 == kMaxLogged ? " (not logging further ones)" : "");
+  }
   // The kernel reports an undefined instruction as SIGILL/ILL_ILLOPC at its pc.
   RaiseSynchronousGuestSignal(SIGILL, ILL_ILLOPC, pc);
 }

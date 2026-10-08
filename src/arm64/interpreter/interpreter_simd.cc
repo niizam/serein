@@ -945,6 +945,14 @@ void Interpreter::SimdStruct(const SimdStructArgs& args) {
   U128 values[4] = {};
   unsigned nregs = 0;
   uint64_t offset = 0;
+  if (!args.load) {
+    uint64_t bytes = (args.single || args.replicate)
+                         ? uint64_t{args.selem} * ebytes
+                         : uint64_t{args.rpt} * args.selem * (args.q ? 16 : 8);
+    if (!ProbeStoreRange(base, bytes)) {
+      return;
+    }
+  }
   if (args.single || args.replicate) {
     nregs = args.selem;
     for (unsigned s = 0; s < args.selem && !exception_raised_; s++, offset += ebytes) {

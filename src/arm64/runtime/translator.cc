@@ -3,8 +3,8 @@
 // call into.
 //
 // Interpret-only for now: every guest address the dispatcher reaches gets the
-// kEntryInterpret entry, which interprets up to the next branch (InterpretRun)
-// and dispatches again. The lite translator (M6) plugs in at TranslateRegion.
+// kEntryInterpret entry, which interprets a run of instructions (following
+// branches to other interpreted code) and dispatches again. The lite translator (M6) plugs in at TranslateRegion.
 
 #include "berberis/runtime/translator.h"
 
@@ -72,9 +72,30 @@ extern "C" __attribute__((used, __visibility__("hidden"))) void berberis_HandleN
   TranslateRegion(state->cpu.insn_addr);
 }
 
+// The interpret entry keeps interpreting while the next instruction would
+// come back here anyway: its translation cache entry is kEntryInterpret
+// (checked after branches and when crossing into another page; an entry also
+// means the page was executable, and mmap/mprotect invalidate entries), no
+// signal is pending, and the run is short enough that the dispatcher still
+// gets control regularly.
+constexpr unsigned kMaxRunLength = 256;
+constexpr GuestAddr kRunPageSize = 4096;
+
 extern "C" __attribute__((used, __visibility__("hidden"))) void berberis_HandleInterpret(
     ThreadState* state) {
-  InterpretRun(state);
+  TranslationCache* cache = TranslationCache::GetInstance();
+  for (unsigned i = 0; i < kMaxRunLength; i++) {
+    InsnResult result = InterpretInsn(state);
+    if (result == InsnResult::kStop || ArePendingSignalsPresent(*state)) {
+      return;
+    }
+    GuestAddr pc = state->cpu.insn_addr;
+    if (result == InsnResult::kBranch || (pc & (kRunPageSize - 1)) == 0) {
+      if (cache->GetHostCodePtr(pc)->load() != kEntryInterpret) {
+        return;
+      }
+    }
+  }
 }
 
 extern "C" __attribute__((used, __visibility__("hidden"))) const void* berberis_GetDispatchAddress(
