@@ -4,9 +4,10 @@
 namespace berberis::intrinsics {
 
 void InitState() {
-  // FP arithmetic is not implemented yet (M4). Once it runs on the host FPU,
-  // this sets the host rounding mode and exception masks for the guest's
-  // initial FPCR (all zero: round to nearest, no flush-to-zero).
+  // Nothing to set up: guest FP arithmetic is done in software
+  // (interpreter/fp_arm64.h), with FPCR and FPSR kept in CPUState
+  // (cached_fpcr, emulated_fpsr) rather than in the host's MXCSR. A JIT
+  // that uses the host FPU (M6) sets MXCSR from the guest's FPCR here.
 }
 
 }  // namespace berberis::intrinsics

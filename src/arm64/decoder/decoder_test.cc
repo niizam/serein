@@ -656,7 +656,7 @@ TEST(Arm64Decoder, DataProcessing) {
 
 TEST(Arm64Decoder, UndefinedClasses) {
   EXPECT_EQ(DecodeName(0x00000000), "Undefined");  // udf #0
-  EXPECT_EQ(DecodeName(0x1e222820), "Undefined");  // fadd s0, s1, s2 (FP arithmetic, M4)
+  EXPECT_EQ(DecodeName(0x1ee22820), "Undefined");  // fadd h0, h1, h2 (FEAT_FP16)
   EXPECT_EQ(DecodeName(0x04a03020), "Undefined");  // SVE
 }
 
@@ -802,7 +802,117 @@ TEST(Arm64Decoder, Simd) {
   EXPECT_EQ(DecodeName(0x0ee28420), "Undefined");  // add v0.1d (size 3 with Q=0)
   EXPECT_EQ(DecodeName(0x4ef1b820), "Undefined");  // addv with 64-bit lanes (reserved)
   EXPECT_EQ(DecodeAs<SimdArgs>(0x4ee0b820, "Simd").op, VecOp::kAbs);  // abs v0.2d, v1.2d
-  EXPECT_EQ(DecodeName(0x4e284820), "Undefined");  // aese v0.16b, v1.16b (crypto, M4)
+
+  // Outside the implemented profile.
+  for (uint32_t insn : {
+           0x4e421420u,  // fadd v0.8h (FEAT_FP16)
+           0x4e829420u,  // sdot (FEAT_DotProd)
+           0xce628020u,  // sha512h (FEAT_SHA512)
+           0x1e7e0020u,  // fjcvtzs (FEAT_JSCVT)
+           0x6e828420u,  // sqrdmlah (FEAT_RDM)
+           0x6e82cc20u,  // fcmla (FEAT_FCMA)
+           0x1e284020u,  // frint32z (FEAT_FRINTTS)
+           0x0e22ec20u,  // fmlal (FEAT_FHM)
+           0x0ea16820u,  // bfcvtn (FEAT_BF16)
+       }) {
+    EXPECT_EQ(DecodeName(insn), "Undefined") << std::hex << insn;
+  }
+}
+
+TEST(Arm64Decoder, SimdFpAndCrypto) {
+  struct {
+    uint32_t insn;
+    VecOp op;
+    bool q, scalar;
+    uint8_t size, imm, imm2;
+    uint64_t imm64;
+    bool indexed;
+  } kCases[] = {
+      {0x1e222820, VecOp::kFadd, false, true, 2, 0, 0, 0, false},       // fadd s0, s1, s2
+      {0x1f420c20, VecOp::kFmadd, false, true, 3, 3, 0, 0, false},      // fmadd d0, d1, d2, d3
+      {0x1f269ca4, VecOp::kFnmsub, false, true, 2, 7, 0, 0, false},     // fnmsub s4, s5, s6, s7
+      {0x1e602038, VecOp::kFcmp, false, true, 3, 3, 0, 0, false},       // fcmpe d1, #0.0
+      {0x1e222020, VecOp::kFcmp, false, true, 2, 0, 0, 0, false},       // fcmp s1, s2
+      {0x1e221435, VecOp::kFccmp, false, true, 2, 1, 5, 1, false},      // fccmpe s1, s2, #5, ne
+      {0x1e23c020, VecOp::kFcvt, false, true, 1, 2, 0, 0, false},       // fcvt h0, s1
+      {0x1ee2c020, VecOp::kFcvt, false, true, 3, 1, 0, 0, false},       // fcvt d0, h1
+      {0x1e780020, VecOp::kFcvtToGeneral, false, true, 3, kFpRoundZero, 0, 0, false},  // fcvtzs w0, d1
+      {0x9e250062, VecOp::kFcvtToGeneral, false, true, 2, kFpRoundTieAway,
+       kFpIntUnsigned | kFpInt64, 0, false},                                             // fcvtau x2, s3
+      {0x9e620020, VecOp::kGeneralToFp, false, true, 3, 0, kFpInt64, 0, false},          // scvtf d0, x1
+      {0x1e03c020, VecOp::kGeneralToFp, false, true, 2, 0, kFpIntUnsigned, 16, false},   // ucvtf s0, w1, #16
+      {0x9e59f420, VecOp::kFcvtToGeneral, false, true, 3, kFpRoundZero,
+       kFpIntUnsigned | kFpInt64, 3, false},                                             // fcvtzu x0, d1, #3
+      {0x1e61c020, VecOp::kFsqrt, false, true, 3, 0, 0, 0, false},                       // fsqrt d0, d1
+      {0x1e274020, VecOp::kFrint, false, true, 2, kFpRoundFpcr, 1, 0, false},            // frintx s0, s1
+      {0x1e664020, VecOp::kFrint, false, true, 3, kFpRoundTieAway, 0, 0, false},         // frinta d0, d1
+      {0x1e228820, VecOp::kFnmul, false, true, 2, 0, 0, 0, false},       // fnmul s0, s1, s2
+      {0x1e626820, VecOp::kFmaxnm, false, true, 3, 0, 0, 0, false},      // fmaxnm d0, d1, d2
+      {0x4e22d420, VecOp::kFadd, true, false, 2, 0, 0, 0, false},        // fadd v0.4s, ...
+      {0x4e62cc20, VecOp::kFmla, true, false, 3, 0, 0, 0, false},        // fmla v0.2d, ...
+      {0x4fa21820, VecOp::kFmla, true, false, 2, 3, 0, 0, true},         // fmla v0.4s, v1.4s, v2.s[3]
+      {0x5fc29820, VecOp::kFmul, false, true, 3, 1, 0, 0, true},         // fmul d0, d1, v2.d[1]
+      {0x0ea0c820, VecOp::kFcmgt0, false, false, 2, 0, 0, 0, false},     // fcmgt v0.2s, v1.2s, #0.0
+      {0x4f3bfc20, VecOp::kFcvtToInt, true, false, 2, kFpRoundZero, 0, 5, false},  // fcvtzs v0.4s, v1.4s, #5
+      {0x5e61d820, VecOp::kIntToFp, false, true, 3, 0, 0, 0, false},     // scvtf d0, d1
+      {0x5ea1d820, VecOp::kFrecpe, false, true, 2, 0, 0, 0, false},      // frecpe s0, s1
+      {0x5ee1f820, VecOp::kFrecpx, false, true, 3, 0, 0, 0, false},      // frecpx d0, d1
+      {0x4ea2fc20, VecOp::kFrsqrts, true, false, 2, 0, 0, 0, false},     // frsqrts v0.4s, ...
+      {0x7e30d820, VecOp::kFaddp, false, true, 2, 0, 0, 0, false},       // faddp s0, v1.2s
+      {0x6e62c420, VecOp::kFmaxnmp, true, false, 3, 0, 0, 0, false},     // fmaxnmp v0.2d, ...
+      {0x6e30f820, VecOp::kFmaxv, true, false, 2, 0, 0, 0, false},       // fmaxv s0, v1.4s
+      {0x0e216820, VecOp::kFcvtn, false, false, 1, 0, 0, 0, false},      // fcvtn v0.4h, v1.4s
+      {0x4e616820, VecOp::kFcvtn, true, false, 2, 0, 0, 0, false},       // fcvtn2 v0.4s, v1.2d
+      {0x4e617820, VecOp::kFcvtl, true, false, 2, 0, 0, 0, false},       // fcvtl2 v0.2d, v1.4s
+      {0x7e616820, VecOp::kFcvtxn, false, true, 2, 0, 0, 0, false},      // fcvtxn s0, d1
+      {0x4e219820, VecOp::kFrint, true, false, 2, kFpRoundNegInf, 0, 0, false},  // frintm v0.4s, v1.4s
+      {0x0ea1c820, VecOp::kUrecpe, false, false, 2, 0, 0, 0, false},     // urecpe v0.2s, v1.2s
+      {0x4f72c820, VecOp::kSqdmulh, true, false, 1, 7, 0, 0, true},      // sqdmulh v0.8h, v1.8h, v2.h[7]
+      {0x7ea2b420, VecOp::kSqrdmulh, false, true, 2, 0, 0, 0, false},    // sqrdmulh s0, s1, s2
+      {0x4fa28020, VecOp::kMul, true, false, 2, 1, 0, 0, true},          // mul v0.4s, v1.4s, v2.s[1]
+      {0x6f722020, VecOp::kUmlal, true, false, 1, 3, 0, 0, true},        // umlal2 v0.4s, v1.8h, v2.h[3]
+      {0x5fa2b820, VecOp::kSqdmull, false, true, 2, 3, 0, 0, true},      // sqdmull d0, s1, v2.s[3]
+      {0x0e629020, VecOp::kSqdmlal, false, false, 1, 0, 0, 0, false},    // sqdmlal v0.4s, v1.4h, v2.4h
+      {0x0e22e020, VecOp::kPmull, false, false, 0, 0, 0, 0, false},      // pmull v0.8h, v1.8b, v2.8b
+      {0x4ee2e020, VecOp::kPmull, true, false, 3, 0, 0, 0, false},       // pmull2 v0.1q, v1.2d, v2.2d
+      {0x6e229c20, VecOp::kPmul, true, false, 0, 0, 0, 0, false},        // pmul v0.16b, ...
+      {0x4ea24c20, VecOp::kSqshl, true, false, 2, 0, 0, 0, false},       // sqshl v0.4s, ...
+      {0x7e225c20, VecOp::kUqrshl, false, true, 0, 0, 0, 0, false},      // uqrshl b0, b1, b2
+      {0x5ee25420, VecOp::kSrshl, false, true, 3, 0, 0, 0, false},       // srshl d0, d1, d2
+      {0x5e607820, VecOp::kSqabs, false, true, 1, 0, 0, 0, false},       // sqabs h0, h1
+      {0x4ee03820, VecOp::kSuqadd, true, false, 3, 0, 0, 0, false},      // suqadd v0.2d, v1.2d
+      {0x5ea14820, VecOp::kSqxtn, false, true, 2, 0, 0, 0, false},       // sqxtn s0, d1
+      {0x6e212820, VecOp::kSqxtun, true, false, 0, 0, 0, 0, false},      // sqxtun2 v0.16b, v1.8h
+      {0x5f1d9420, VecOp::kSqshrn, false, true, 1, 3, 0, 0, false},      // sqshrn h0, s1, #3
+      {0x6f198c20, VecOp::kSqrshrun, true, false, 1, 7, 0, 0, false},    // sqrshrun2 v0.8h, v1.4s, #7
+      {0x6f3f7420, VecOp::kUqshlImm, true, false, 2, 31, 0, 0, false},   // uqshl v0.4s, v1.4s, #31
+      {0x7f0a6420, VecOp::kSqshlu, false, true, 0, 2, 0, 0, false},      // sqshlu b0, b1, #2
+      {0x4e284820, VecOp::kAese, true, false, 0, 0, 0, 0, false},        // aese v0.16b, v1.16b
+      {0x4e287862, VecOp::kAesimc, true, false, 0, 0, 0, 0, false},      // aesimc v2.16b, v3.16b
+      {0x5e020020, VecOp::kSha1c, true, false, 0, 0, 0, 0, false},       // sha1c q0, s1, v2.4s
+      {0x5e280820, VecOp::kSha1h, true, false, 0, 0, 0, 0, false},       // sha1h s0, s1
+      {0x5e026020, VecOp::kSha256su1, true, false, 0, 0, 0, 0, false},   // sha256su1 v0.4s, ...
+      {0x5e282820, VecOp::kSha256su0, true, false, 0, 0, 0, 0, false},   // sha256su0 v0.4s, v1.4s
+  };
+  for (auto t : kCases) {
+    auto a = DecodeAs<SimdArgs>(t.insn, "Simd");
+    EXPECT_EQ(a.op, t.op) << std::hex << t.insn;
+    EXPECT_EQ(a.size, t.size) << std::hex << t.insn;
+    EXPECT_EQ(a.imm, t.imm) << std::hex << t.insn;
+    EXPECT_EQ(a.imm2, t.imm2) << std::hex << t.insn;
+    EXPECT_EQ(a.imm64, t.imm64) << std::hex << t.insn;
+    EXPECT_EQ(a.scalar, t.scalar) << std::hex << t.insn;
+    EXPECT_EQ(a.indexed, t.indexed) << std::hex << t.insn;
+    if (!t.scalar) {
+      EXPECT_EQ(a.q, t.q) << std::hex << t.insn;
+    }
+  }
+  // Register fields of the by-element forms.
+  auto e = DecodeAs<SimdArgs>(0x4f72c820, "Simd");  // sqdmulh v0.8h, v1.8h, v2.h[7]: Rm is 4 bits
+  EXPECT_EQ(e.rm, 2);
+  e = DecodeAs<SimdArgs>(0x1f420c20, "Simd");  // fmadd d0, d1, d2, d3
+  EXPECT_EQ(e.rn, 1);
+  EXPECT_EQ(e.rm, 2);
 }
 
 // The decoded bitmask immediate must match the definition for every valid

@@ -67,7 +67,7 @@ if(BB_AARCH64_CC)
   # output, which was produced by qemu-aarch64 (see the source's header).
   set(_selftest_expected ${CMAKE_SOURCE_DIR}/tests/smoke/insn_selftest_arm64.expected)
   bb_guest_program_src(insn_selftest_arm64 ${BB_AARCH64_CC}
-    ${CMAKE_SOURCE_DIR}/tests/smoke/insn_selftest_arm64.c -mgeneral-regs-only -march=armv8.2-a+crc+lse+rcpc)
+    ${CMAKE_SOURCE_DIR}/tests/smoke/insn_selftest_arm64.c -mgeneral-regs-only -march=armv8.2-a+crc+lse+rcpc+crypto)
   add_test(NAME smoke_arm64_insn_selftest
     COMMAND sh -c "\"$0\" \"$1\" | diff -u \"$2\" -"
             $<TARGET_FILE:bb_program_runner_arm64> ${CMAKE_BINARY_DIR}/guest/insn_selftest_arm64
@@ -78,6 +78,21 @@ if(BB_AARCH64_CC)
     add_test(NAME smoke_arm64_insn_selftest_qemu
       COMMAND sh -c "\"$0\" \"$1\" | diff -u \"$2\" -"
               ${BB_QEMU_AARCH64} ${CMAKE_BINARY_DIR}/guest/insn_selftest_arm64 ${_selftest_expected})
+  endif()
+
+  # FP differential test (M4): FP forms under several FPCR settings; result,
+  # FPSR and NZCV must hash as under qemu-aarch64.
+  set(_fp_selftest_expected ${CMAKE_SOURCE_DIR}/tests/smoke/fp_selftest_arm64.expected)
+  bb_guest_program_src(fp_selftest_arm64 ${BB_AARCH64_CC}
+    ${CMAKE_SOURCE_DIR}/tests/smoke/fp_selftest_arm64.c -march=armv8-a+crypto)
+  add_test(NAME smoke_arm64_fp_selftest
+    COMMAND sh -c "\"$0\" \"$1\" | diff -u \"$2\" -"
+            $<TARGET_FILE:bb_program_runner_arm64> ${CMAKE_BINARY_DIR}/guest/fp_selftest_arm64
+            ${_fp_selftest_expected})
+  if(BB_QEMU_AARCH64)
+    add_test(NAME smoke_arm64_fp_selftest_qemu
+      COMMAND sh -c "\"$0\" \"$1\" | diff -u \"$2\" -"
+              ${BB_QEMU_AARCH64} ${CMAKE_BINARY_DIR}/guest/fp_selftest_arm64 ${_fp_selftest_expected})
   endif()
 
   # M3 suite (tests/m3/): static glibc programs exercising threads, signals,

@@ -211,6 +211,11 @@ class Interpreter {
     }
   }
 
+  // Whether the next instruction must go through the dispatcher: after a
+  // branch, an exception, or a syscall (which may have changed the memory
+  // map or queued signals).
+  bool EndsRun() const { return branch_taken_ || exception_raised_ || ends_run_; }
+
   // ---- Decoder consumer interface ----
 
   void Undefined() {
@@ -324,6 +329,7 @@ class Interpreter {
     // insn_addr stays on the svc meanwhile, as upstream's clone emulation
     // expects (AdvanceInsnAddrBeyondSyscall for the child).
     RunGuestSyscall(state_);
+    ends_run_ = true;
     // A guest signal handler that ran during the syscall may have redirected
     // execution through its ucontext; keep that pc.
     if (cpu_.insn_addr != pc_) {
@@ -733,6 +739,9 @@ class Interpreter {
   void SimdWidthChangingOp(const SimdArgs& args);
   void SimdOtherOp(const SimdArgs& args);
   void SetSimdResult(const SimdArgs& args, __uint128_t value);
+  // Scalar and vector FP (interpreter_fp.cc), cryptography (interpreter_crypto.cc).
+  void SimdFp(const SimdArgs& args);
+  void SimdCrypto(const SimdArgs& args);
 
   void Branch(uint64_t target) {
     cpu_.insn_addr = target;
@@ -1039,6 +1048,7 @@ class Interpreter {
   const uint64_t pc_;
   bool branch_taken_ = false;
   bool exception_raised_ = false;
+  bool ends_run_ = false;
 };
 
 

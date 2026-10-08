@@ -3,7 +3,7 @@
 // call into.
 //
 // Interpret-only for now: every guest address the dispatcher reaches gets the
-// kEntryInterpret entry, which runs one instruction through the interpreter
+// kEntryInterpret entry, which interprets up to the next branch (InterpretRun)
 // and dispatches again. The lite translator (M6) plugs in at TranslateRegion.
 
 #include "berberis/runtime/translator.h"
@@ -74,7 +74,7 @@ extern "C" __attribute__((used, __visibility__("hidden"))) void berberis_HandleN
 
 extern "C" __attribute__((used, __visibility__("hidden"))) void berberis_HandleInterpret(
     ThreadState* state) {
-  InterpretInsn(state);
+  InterpretRun(state);
 }
 
 extern "C" __attribute__((used, __visibility__("hidden"))) const void* berberis_GetDispatchAddress(

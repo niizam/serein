@@ -75,6 +75,43 @@ unsigned CountLeadingZeros(uint64_t x, unsigned bits) {
   return x == 0 ? bits : __builtin_clzll(x) - (64 - bits);
 }
 
+// (x + round) << shift as in the pseudocode of the shifts by register
+// (SSHL, SRSHL, SQSHL, SQRSHL and unsigned forms): a negative shift is a
+// right shift rounding towards minus infinity, `rounding` adds half of the
+// last place first. Lane values are below 2^64 in magnitude and shifts are
+// in [-128, 127]. Left shifts of 64 or more of a nonzero value are reported
+// as *huge (the result only matters for saturation then: its sign).
+__int128 ShiftInt(__int128 x, int shift, bool rounding, bool* huge) {
+  *huge = false;
+  if (shift >= 0) {
+    if (x == 0) {
+      return 0;
+    }
+    if (shift >= 64) {
+      *huge = true;
+      return x < 0 ? -1 : 1;
+    }
+    return x * (static_cast<__int128>(1) << shift);
+  }
+  unsigned n = -shift;
+  if (n >= 100) {  // 2^(n-1) dwarfs any lane value
+    return rounding || x >= 0 ? 0 : -1;
+  }
+  __int128 round = rounding ? static_cast<__int128>(1) << (n - 1) : 0;
+  return (x + round) >> n;
+}
+
+// Carry-less (polynomial) multiplication of two 64-bit values.
+U128 PolyMul64(uint64_t a, uint64_t b) {
+  U128 result = 0;
+  for (unsigned i = 0; i < 64; i++) {
+    if ((b >> i) & 1) {
+      result ^= static_cast<U128>(a) << i;
+    }
+  }
+  return result;
+}
+
 }  // namespace
 
 void Interpreter::SetSimdResult(const SimdArgs& args, U128 value) {
@@ -86,16 +123,47 @@ void Interpreter::SetSimdResult(const SimdArgs& args, U128 value) {
   cpu_.v[args.rd] = value;
 }
 
+namespace {
+
+bool IsFpOp(VecOp op) {
+  return op >= VecOp::kFmovToGeneral && op <= VecOp::kGeneralToFp;
+}
+
+bool IsCryptoOp(VecOp op) {
+  return op >= VecOp::kAese && op <= VecOp::kSha256su0;
+}
+
+}  // namespace
+
 void Interpreter::Simd(const SimdArgs& args) {
+  if (IsFpOp(args.op)) {
+    return SimdFp(args);
+  }
+  if (IsCryptoOp(args.op)) {
+    return SimdCrypto(args);
+  }
   switch (args.op) {
     case VecOp::kSaddlp:
     case VecOp::kUaddlp:
     case VecOp::kSadalp:
     case VecOp::kUadalp:
     case VecOp::kXtn:
+    case VecOp::kSqxtn:
+    case VecOp::kUqxtn:
+    case VecOp::kSqxtun:
     case VecOp::kShll:
     case VecOp::kShrn:
     case VecOp::kRshrn:
+    case VecOp::kSqshrn:
+    case VecOp::kUqshrn:
+    case VecOp::kSqrshrn:
+    case VecOp::kUqrshrn:
+    case VecOp::kSqshrun:
+    case VecOp::kSqrshrun:
+    case VecOp::kSqdmlal:
+    case VecOp::kSqdmlsl:
+    case VecOp::kSqdmull:
+    case VecOp::kPmull:
     case VecOp::kSshll:
     case VecOp::kUshll:
     case VecOp::kSaddl:
@@ -144,13 +212,6 @@ void Interpreter::Simd(const SimdArgs& args) {
     case VecOp::kMovi:
     case VecOp::kOrrImm:
     case VecOp::kBicImm:
-    case VecOp::kFmovToGeneral:
-    case VecOp::kFmovFromGeneral:
-    case VecOp::kFmovReg:
-    case VecOp::kFabs:
-    case VecOp::kFneg:
-    case VecOp::kFmovImm:
-    case VecOp::kFcsel:
       return SimdOtherOp(args);
     default:
       return SimdLaneOp(args);
@@ -195,7 +256,7 @@ void Interpreter::SimdLaneOp(const SimdArgs& args) {
   U128 result = 0;
   for (unsigned i = 0; i < elements; i++) {
     const uint64_t a = GetLane(n, size, i);
-    const uint64_t b = GetLane(m, size, i);
+    const uint64_t b = GetLane(m, size, args.indexed ? args.imm : i);
     const uint64_t c = GetLane(d, size, i);
     const int64_t sa = Signed(a, size);
     const int64_t sb = Signed(b, size);
@@ -342,6 +403,63 @@ void Interpreter::SimdLaneOp(const SimdArgs& args) {
       case VecOp::kUqsub:
         r = saturate_unsigned(static_cast<__int128>(a) - b);
         break;
+      case VecOp::kSuqadd:  // signed accumulator += unsigned operand
+        r = saturate_signed(static_cast<__int128>(Signed(c, size)) + a);
+        break;
+      case VecOp::kUsqadd:  // unsigned accumulator += signed operand
+        r = saturate_unsigned(static_cast<__int128>(c) + sa);
+        break;
+      case VecOp::kSqabs:
+        r = saturate_signed(sa < 0 ? -static_cast<__int128>(sa) : sa);
+        break;
+      case VecOp::kSqneg:
+        r = saturate_signed(-static_cast<__int128>(sa));
+        break;
+      case VecOp::kSqdmulh:
+      case VecOp::kSqrdmulh: {
+        __int128 product = 2 * static_cast<__int128>(sa) * sb;
+        if (args.op == VecOp::kSqrdmulh) {
+          product += static_cast<__int128>(1) << (esize - 1);
+        }
+        r = saturate_signed(product >> esize);
+        break;
+      }
+      case VecOp::kPmul:
+        r = static_cast<uint64_t>(PolyMul64(a, b));
+        break;
+      case VecOp::kSrshl:
+      case VecOp::kUrshl:
+      case VecOp::kSqshl:
+      case VecOp::kUqshl:
+      case VecOp::kSqrshl:
+      case VecOp::kUqrshl: {
+        const bool is_unsigned =
+            args.op == VecOp::kUrshl || args.op == VecOp::kUqshl || args.op == VecOp::kUqrshl;
+        const bool rounding = args.op == VecOp::kSrshl || args.op == VecOp::kUrshl ||
+                              args.op == VecOp::kSqrshl || args.op == VecOp::kUqrshl;
+        const bool saturating = args.op != VecOp::kSrshl && args.op != VecOp::kUrshl;
+        bool huge;
+        __int128 x = ShiftInt(is_unsigned ? static_cast<__int128>(a) : sa,
+                              static_cast<int8_t>(b & 0xff), rounding, &huge);
+        if (!saturating) {
+          r = huge ? 0 : static_cast<uint64_t>(x);
+        } else if (huge) {  // nonzero shifted out of range: saturates by sign
+          __int128 big = static_cast<__int128>(1) << 100;
+          r = is_unsigned ? saturate_unsigned(big) : saturate_signed(x < 0 ? -big : big);
+        } else {
+          r = is_unsigned ? saturate_unsigned(x) : saturate_signed(x);
+        }
+        break;
+      }
+      case VecOp::kSqshlu:
+        r = saturate_unsigned(static_cast<__int128>(sa) << sh);
+        break;
+      case VecOp::kSqshlImm:
+        r = saturate_signed(static_cast<__int128>(sa) << sh);
+        break;
+      case VecOp::kUqshlImm:
+        r = saturate_unsigned(static_cast<__int128>(a) << sh);
+        break;
       // Two-register miscellaneous.
       case VecOp::kRev64:
       case VecOp::kRev32:
@@ -466,109 +584,195 @@ void Interpreter::SimdWidthChangingOp(const SimdArgs& args) {
     case VecOp::kUmlsl:
     case VecOp::kSmull:
     case VecOp::kUmull:
+    case VecOp::kSqdmlal:
+    case VecOp::kSqdmlsl:
+    case VecOp::kSqdmull:
+    case VecOp::kPmull:
     case VecOp::kSshll:
     case VecOp::kUshll:
     case VecOp::kShll: {
-      // Destination lanes are 2 * esize wide; narrow sources come from `part`.
-      const unsigned elements = 64 / esize;
+      // Destination lanes are 2 * esize wide; narrow sources come from `part`
+      // (Vn, and Vm unless indexed: then Vm's lane imm). Scalar forms
+      // (SQDMULL and friends) have one lane.
+      const unsigned elements = args.scalar ? 1 : 64 / esize;
+      const unsigned wsize = size + 1;
       const bool is_signed =
           args.op == VecOp::kSaddl || args.op == VecOp::kSaddw || args.op == VecOp::kSsubl ||
           args.op == VecOp::kSsubw || args.op == VecOp::kSabal || args.op == VecOp::kSabdl ||
           args.op == VecOp::kSmlal || args.op == VecOp::kSmlsl || args.op == VecOp::kSmull ||
-          args.op == VecOp::kSshll;
+          args.op == VecOp::kSshll || args.op == VecOp::kSqdmlal || args.op == VecOp::kSqdmlsl ||
+          args.op == VecOp::kSqdmull;
+      const unsigned base = args.scalar ? 0 : part * elements;
       auto narrow = [&](U128 v, unsigned i) -> int64_t {
-        uint64_t lane = GetLane(v, size, i + part * elements);
+        uint64_t lane = GetLane(v, size, i);
         return is_signed ? Signed(lane, size) : static_cast<int64_t>(lane);
       };
       auto wide = [&](U128 v, unsigned i) -> int64_t {
-        uint64_t lane = GetLane(v, size + 1, i);
-        return is_signed ? Signed(lane, size + 1) : static_cast<int64_t>(lane);
+        uint64_t lane = GetLane(v, wsize, i);
+        return is_signed ? Signed(lane, wsize) : static_cast<int64_t>(lane);
+      };
+      if (args.op == VecOp::kPmull) {  // 8B -> 8H, or 1D -> 1Q
+        if (size == 3) {
+          cpu_.v[args.rd] = PolyMul64(GetLane(n, 3, part), GetLane(m, 3, part));
+          return;
+        }
+        for (unsigned i = 0; i < elements; i++) {
+          uint64_t r = static_cast<uint64_t>(
+              PolyMul64(GetLane(n, size, base + i), GetLane(m, size, base + i)));
+          result = SetLane(result, wsize, i, r);
+        }
+        cpu_.v[args.rd] = result;
+        return;
+      }
+      const __int128 wide_max = (static_cast<__int128>(1) << (2 * esize - 1)) - 1;
+      bool saturated = false;
+      auto saturate = [&](__int128 x) -> int64_t {
+        if (x > wide_max || x < -wide_max - 1) {
+          saturated = true;
+          x = x > wide_max ? wide_max : -wide_max - 1;
+        }
+        return static_cast<int64_t>(x);
       };
       for (unsigned i = 0; i < elements; i++) {
+        const int64_t a = narrow(n, base + i);
+        const int64_t b = args.indexed ? narrow(m, args.imm) : narrow(m, base + i);
+        const uint64_t acc = GetLane(d, wsize, i);
         int64_t r;
         switch (args.op) {
           case VecOp::kSaddl:
           case VecOp::kUaddl:
-            r = narrow(n, i) + narrow(m, i);
+            r = a + b;
             break;
           case VecOp::kSaddw:
           case VecOp::kUaddw:
-            r = wide(n, i) + narrow(m, i);
+            r = wide(n, i) + b;
             break;
           case VecOp::kSsubl:
           case VecOp::kUsubl:
-            r = narrow(n, i) - narrow(m, i);
+            r = a - b;
             break;
           case VecOp::kSsubw:
           case VecOp::kUsubw:
-            r = wide(n, i) - narrow(m, i);
+            r = wide(n, i) - b;
             break;
           case VecOp::kSabdl:
-          case VecOp::kUabdl: {
-            int64_t diff = narrow(n, i) - narrow(m, i);
-            r = diff < 0 ? -diff : diff;
+          case VecOp::kUabdl:
+            r = a > b ? a - b : b - a;
             break;
-          }
           case VecOp::kSabal:
-          case VecOp::kUabal: {
-            int64_t diff = narrow(n, i) - narrow(m, i);
-            r = static_cast<int64_t>(GetLane(d, size + 1, i)) + (diff < 0 ? -diff : diff);
+          case VecOp::kUabal:
+            r = static_cast<int64_t>(acc + static_cast<uint64_t>(a > b ? a - b : b - a));
             break;
-          }
           case VecOp::kSmull:
           case VecOp::kUmull:
-            r = static_cast<int64_t>(static_cast<uint64_t>(narrow(n, i)) *
-                                     static_cast<uint64_t>(narrow(m, i)));
+            r = static_cast<int64_t>(static_cast<uint64_t>(a) * static_cast<uint64_t>(b));
             break;
           case VecOp::kSmlal:
           case VecOp::kUmlal:
-            r = static_cast<int64_t>(GetLane(d, size + 1, i) +
-                                     static_cast<uint64_t>(narrow(n, i)) *
-                                         static_cast<uint64_t>(narrow(m, i)));
+            r = static_cast<int64_t>(acc + static_cast<uint64_t>(a) * static_cast<uint64_t>(b));
             break;
           case VecOp::kSmlsl:
           case VecOp::kUmlsl:
-            r = static_cast<int64_t>(GetLane(d, size + 1, i) -
-                                     static_cast<uint64_t>(narrow(n, i)) *
-                                         static_cast<uint64_t>(narrow(m, i)));
+            r = static_cast<int64_t>(acc - static_cast<uint64_t>(a) * static_cast<uint64_t>(b));
             break;
+          case VecOp::kSqdmull:
+            r = saturate(2 * static_cast<__int128>(a) * b);
+            break;
+          case VecOp::kSqdmlal:
+          case VecOp::kSqdmlsl: {
+            __int128 product = saturate(2 * static_cast<__int128>(a) * b);
+            __int128 accum = Signed(acc, wsize);
+            r = saturate(args.op == VecOp::kSqdmlal ? accum + product : accum - product);
+            break;
+          }
           case VecOp::kShll:  // shift left by the element size
-            r = static_cast<int64_t>(static_cast<uint64_t>(narrow(n, i)) << esize);
+            r = static_cast<int64_t>(static_cast<uint64_t>(a) << esize);
             break;
           default:  // kSshll, kUshll
-            r = static_cast<int64_t>(static_cast<uint64_t>(narrow(n, i)) << args.imm);
+            r = static_cast<int64_t>(static_cast<uint64_t>(a) << args.imm);
             break;
         }
-        result = SetLane(result, size + 1, i, static_cast<uint64_t>(r));
+        result = SetLane(result, wsize, i, static_cast<uint64_t>(r));
+      }
+      if (saturated) {
+        cpu_.emulated_fpsr |= CPUState::kFpsrQcBit;
       }
       cpu_.v[args.rd] = result;
       return;
     }
 
     case VecOp::kXtn:
+    case VecOp::kSqxtn:
+    case VecOp::kUqxtn:
+    case VecOp::kSqxtun:
     case VecOp::kShrn:
     case VecOp::kRshrn:
+    case VecOp::kSqshrn:
+    case VecOp::kUqshrn:
+    case VecOp::kSqrshrn:
+    case VecOp::kUqrshrn:
+    case VecOp::kSqshrun:
+    case VecOp::kSqrshrun:
     case VecOp::kAddhn:
     case VecOp::kRaddhn:
     case VecOp::kSubhn:
     case VecOp::kRsubhn: {
       // size is the narrow (destination) lane size; sources are 2 * esize.
-      const unsigned elements = 64 / esize;
+      // Scalar forms (saturating only) narrow one element and zero the rest.
+      const unsigned elements = args.scalar ? 1 : 64 / esize;
+      const unsigned wsize = size + 1;
+      const __int128 smax = (static_cast<__int128>(1) << (esize - 1)) - 1;
+      const __int128 umax = LaneMask(size);
+      bool saturated = false;
+      auto saturate = [&](__int128 x, bool to_unsigned) -> uint64_t {
+        __int128 hi = to_unsigned ? umax : smax;
+        __int128 lo = to_unsigned ? 0 : -smax - 1;
+        if (x > hi || x < lo) {
+          saturated = true;
+          x = x > hi ? hi : lo;
+        }
+        return static_cast<uint64_t>(x);
+      };
+      auto rounding_shift = [&](__int128 x, bool rounding) -> __int128 {
+        return rounding ? RoundingShiftRight(x, args.imm) : x >> args.imm;
+      };
       uint64_t narrow_result = 0;
       for (unsigned i = 0; i < elements; i++) {
-        unsigned __int128 a = GetLane(n, size + 1, i);
-        unsigned __int128 b = GetLane(m, size + 1, i);
-        unsigned __int128 wide_mask = LaneMask(size + 1);
+        unsigned __int128 a = GetLane(n, wsize, i);
+        unsigned __int128 b = GetLane(m, wsize, i);
+        __int128 sa = Signed(GetLane(n, wsize, i), wsize);
+        unsigned __int128 wide_mask = LaneMask(wsize);
         unsigned __int128 r;
         switch (args.op) {
           case VecOp::kXtn:
             r = a;
+            break;
+          case VecOp::kSqxtn:
+            r = saturate(sa, false);
+            break;
+          case VecOp::kUqxtn:
+            r = saturate(static_cast<__int128>(a), true);
+            break;
+          case VecOp::kSqxtun:
+            r = saturate(sa, true);
             break;
           case VecOp::kShrn:
             r = a >> args.imm;
             break;
           case VecOp::kRshrn:
             r = (a + (static_cast<unsigned __int128>(1) << (args.imm - 1))) >> args.imm;
+            break;
+          case VecOp::kSqshrn:
+          case VecOp::kSqrshrn:
+            r = saturate(rounding_shift(sa, args.op == VecOp::kSqrshrn), false);
+            break;
+          case VecOp::kUqshrn:
+          case VecOp::kUqrshrn:
+            r = saturate(rounding_shift(static_cast<__int128>(a), args.op == VecOp::kUqrshrn), true);
+            break;
+          case VecOp::kSqshrun:
+          case VecOp::kSqrshrun:
+            r = saturate(rounding_shift(sa, args.op == VecOp::kSqrshrun), true);
             break;
           case VecOp::kAddhn:
             r = ((a + b) & wide_mask) >> esize;
@@ -585,9 +789,15 @@ void Interpreter::SimdWidthChangingOp(const SimdArgs& args) {
         }
         narrow_result |= (static_cast<uint64_t>(r) & LaneMask(size)) << (i * esize);
       }
+      if (saturated) {
+        cpu_.emulated_fpsr |= CPUState::kFpsrQcBit;
+      }
       // The "2" forms write the upper half and keep the lower one.
-      cpu_.v[args.rd] = part ? (static_cast<U128>(narrow_result) << 64) | static_cast<uint64_t>(d)
-                             : static_cast<U128>(narrow_result);
+      if (part && !args.scalar) {
+        cpu_.v[args.rd] = (static_cast<U128>(narrow_result) << 64) | static_cast<uint64_t>(d);
+      } else {
+        cpu_.v[args.rd] = narrow_result;
+      }
       return;
     }
 
@@ -722,38 +932,6 @@ void Interpreter::SimdOtherOp(const SimdArgs& args) {
     case VecOp::kBicImm:
       result = d & ~((static_cast<U128>(args.imm64) << 64) | args.imm64);
       break;
-    // Scalar FP: bit operations only, no FPCR/FPSR interaction.
-    case VecOp::kFmovToGeneral:
-      if (size == 2) {
-        SetReg(false, args.rd, static_cast<uint32_t>(n));
-      } else {
-        SetReg(true, args.rd, static_cast<uint64_t>(args.imm ? n >> 64 : n));
-      }
-      return;
-    case VecOp::kFmovFromGeneral:
-      if (size == 2) {
-        cpu_.v[args.rd] = static_cast<uint32_t>(GetReg(false, args.rn));
-      } else if (args.imm) {
-        cpu_.v[args.rd] = (static_cast<U128>(GetReg(true, args.rn)) << 64) | static_cast<uint64_t>(d);
-      } else {
-        cpu_.v[args.rd] = GetReg(true, args.rn);
-      }
-      return;
-    case VecOp::kFmovReg:
-      cpu_.v[args.rd] = n & LaneMask(size);
-      return;
-    case VecOp::kFabs:
-      cpu_.v[args.rd] = n & (LaneMask(size) >> 1);
-      return;
-    case VecOp::kFneg:
-      cpu_.v[args.rd] = (n ^ (uint64_t{1} << (EsizeBits(size) - 1))) & LaneMask(size);
-      return;
-    case VecOp::kFmovImm:
-      cpu_.v[args.rd] = args.imm64;
-      return;
-    case VecOp::kFcsel:
-      cpu_.v[args.rd] = (ConditionHolds(static_cast<Cond>(args.imm)) ? n : m) & LaneMask(size);
-      return;
     default:
       return Undefined();
   }

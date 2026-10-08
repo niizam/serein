@@ -1,4 +1,11 @@
 cmake_minimum_required(VERSION 3.25)
+
+# Optimized with debug info unless asked otherwise: the interpreter is 5-10x
+# slower at -O0, which makes the differential tests slow.
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
+endif()
+
 project(berberis_arm LANGUAGES C CXX ASM)
 
 # Standalone (non-Soong) build of the Berberis subset we use, plus our ARM
