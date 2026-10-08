@@ -1,0 +1,13 @@
+rw: write=12 excl_eexist=1 pos=12 pread=5 pwrite=1 readv=12 [hello,| World]
+rw: writev=4 size_after_truncate_and_append=15 mode=640 regular=1
+flags: o_directory_on_file_enotdir=1 o_directory_ok=1 o_nofollow_eloop=1 accmode=0 getfl_has_largefile=1
+fcntl: nonblock=1 append=1 cloexec=0->1
+tmpfile: opened=1 linked=0 size_ok=1
+direct: reported_back=1
+dir: rmdir_nonempty_enotempty=1 entries=.,..,x,z
+dir: chdir_ok=1 relative_ok=1 lstat_is_link=1 stat_is_reg=1 readlink=a nlink=2 rmdir=1
+lock: setlk=0 child_saw_lock=1 child_blocked=1
+dup: dup2_fd=50 dup3_fd=51 dup3_cloexec=1 shared_offset=1
+pipe2: rc=0 nonblock_eagain=1 data=1 cloexec=1
+proc: exe_is_guest=1 stat_exe_is_guest=1 status_pid=1
+exit=42

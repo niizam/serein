@@ -90,7 +90,7 @@ if(BB_AARCH64_CC)
     set(out ${CMAKE_BINARY_DIR}/guest/m3_${name})
     add_custom_command(OUTPUT ${out}
       COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/guest
-      COMMAND ${BB_AARCH64_CC} -O2 -static -pthread -Wall ${src} -o ${out}
+      COMMAND ${BB_AARCH64_CC} -O2 -static -pthread -Wall -Wno-unused-result ${src} -o ${out}
       DEPENDS ${src}
       COMMENT "guest program m3_${name}"
       VERBATIM)
@@ -110,7 +110,7 @@ if(BB_AARCH64_CC)
     endif()
   endfunction()
 
-  foreach(t threads signals faults)
+  foreach(t threads signals faults mmap futex fileio process)
     bb_arm64_m3_test(${t})
   endforeach()
 else()

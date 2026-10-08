@@ -1,0 +1,10 @@
+anon: zero=1 neighbours_kept=1
+fixed: at_addr=1 replaced_zero=1 other_kept=1 noreplace_eexist=1
+mprotect: read_only=1 none=1 rw_again=1
+madvise: dontneed_zero=1
+mremap: grown=1 content=1 shrunk_in_place=1 tail_gone=1
+file: sees_file=1 write_through=1 cow=1 unaligned_offset_einval=1
+code: first=7 rewritten=9 rwx=11 rwx_rewritten=13
+brk: grew=1 shrunk=1
+large: mapped=1 sum=32640
+exit=42

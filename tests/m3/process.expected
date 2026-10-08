@@ -1,0 +1,12 @@
+fork: child_says=ppid_ok=1 waited=1 exited=1 code=3
+wait: wait4_code=4 waitid_rc=0 cld_exited=1 si_status=5 si_pid_ok=1
+kill: signaled=1 sig=15
+sigchld: hits=1 cld_exited=1 pid_ok=1 status=6
+vfork: code=7 parent_sees_child_write=1
+thread_fork: child_is_single_thread=1
+execve: code=21
+posix_spawn: rc=0 code=22
+posix_spawn: missing=ENOENT
+prctl: name=m3-proc comm=m3-proc main_tid_is_pid=1
+exit_group: from_thread_code=10
+exit=42

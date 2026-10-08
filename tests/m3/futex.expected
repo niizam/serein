@@ -1,0 +1,9 @@
+basics: mismatch=-1 eagain=1 timed=-1 etimedout=1 wake_none=0
+basics: abs_timeout=-1 etimedout=1
+wake: first=1 woken_after_first=1 rest=3 woken=4
+requeue: woken_plus_moved=3 woken_on_word2=2 cmp_mismatch=-1 eagain=1 rest=1 woken=4
+bitset: wrong_mask=0 right_mask=2 woken=2
+wake_op: woken=1 word2=15
+pi: setprotocol=0 owner_is_me=1 counter=8000
+robust: lock=EOWNERDEAD consistent=0 relock=0
+exit=42

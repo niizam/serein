@@ -20,10 +20,18 @@
 // detaches the GuestThread and returns, so glibc tears the pthread down
 // normally.
 //
-// Everything else (fork-like clones without CLONE_VM, vfork with a shared VM,
-// unusual flag combinations) still goes to upstream's implementation, which
-// is compiled with CloneGuestThread renamed (see CMakeLists.txt). The upstream
-// exit syscall is renamed the same way and used for threads not started here.
+// vfork (CLONE_VM | CLONE_VFORK without CLONE_THREAD) is ours too: upstream
+// clears LR in the child whenever a stack is passed, but glibc's aarch64 vfork
+// passes the current SP and the child returns with `br x30`; the kernel leaves
+// LR alone. As the parent stays suspended until the child exits or execs, the
+// parent then drops the child's GuestThread and its entry in the (shared)
+// thread map, which upstream leaves behind.
+//
+// Everything else (fork-like clones without CLONE_VM, CLONE_VM without
+// CLONE_VFORK or CLONE_THREAD, unusual flag combinations) still goes to
+// upstream's implementation, which is compiled with CloneGuestThread renamed
+// (see CMakeLists.txt). The upstream exit syscall is renamed the same way and
+// used for threads not started here.
 
 #include <linux/futex.h>
 #include <pthread.h>
@@ -49,6 +57,7 @@
 
 // Upstream private headers (third_party/berberis/guest_os_primitives).
 #include "guest_thread_manager_impl.h"  // InsertCurrentThread, DetachCurrentThread
+#include "guest_thread_map.h"
 #include "scoped_signal_blocker.h"
 
 namespace berberis {
@@ -145,6 +154,76 @@ void* RunHostPthreadGuestThread(void* arg) {
   return nullptr;
 }
 
+bool IsVfork(int flags) {
+  return (flags & (CLONE_VM | CLONE_VFORK | CLONE_THREAD)) == (CLONE_VM | CLONE_VFORK);
+}
+
+struct VforkInfo {
+  GuestThread* thread;
+  HostSigset mask;
+};
+
+int RunVforkChild(void* arg) {
+  // Runs on the child's own host stack, in the parent's address space, while
+  // the parent is suspended. The info lives on the parent's stack.
+  auto* info = static_cast<VforkInfo*>(arg);
+  GuestThread* thread = info->thread;
+  InsertCurrentThread(thread, false);
+  ScopedPendingSignalsEnabler scoped_pending_signals_enabler(thread);
+  RTSigprocmaskSyscallOrDie(SIG_SETMASK, &info->mask, nullptr);
+  ExecuteGuest(thread->state());
+  LOG_ALWAYS_FATAL("vfork child didn't exit or exec");
+  return 0;
+}
+
+pid_t CloneVfork(GuestThread* thread,
+                 int flags,
+                 GuestAddr guest_stack_top,
+                 GuestAddr parent_tid,
+                 GuestAddr new_tls,
+                 GuestAddr child_tid) {
+  VforkInfo info{};
+  info.thread = GuestThread::CreateClone(thread, (flags & CLONE_SIGHAND) != 0);
+  if (info.thread == nullptr) {
+    errno = EAGAIN;
+    return -1;
+  }
+  ThreadState& clone_state = *info.thread->state();
+  CPUState& clone_cpu = GetCPUState(clone_state);
+  if (flags & CLONE_SETTLS) {
+    SetTlsAddr(clone_state, new_tls);
+  }
+  AdvanceInsnAddrBeyondSyscall(clone_cpu);
+  SetReturnValueRegister(clone_cpu, 0);
+  if (guest_stack_top != kNullGuestAddr) {
+    SetStackRegister(clone_cpu, guest_stack_top);
+  }
+  SetPendingSignalsStatusAtomic(clone_state, kPendingSignalsEnabled);
+  SetResidence(clone_state, kOutsideGeneratedCode);
+
+  long pid;
+  {
+    ScopedSignalBlocker signal_blocker;
+    info.mask = *signal_blocker.old_mask();
+    // Returns once the child has exited or exec'd (CLONE_VFORK). The child
+    // shares this thread's host TLS, which is safe while we're suspended.
+    pid = clone(RunVforkChild,
+                info.thread->GetHostStackTop(),
+                flags & ~CLONE_SETTLS,
+                &info,
+                ToHostAddr<pid_t>(parent_tid),
+                nullptr,
+                ToHostAddr<pid_t>(child_tid));
+  }
+  int error = errno;
+  if (pid != -1 && GuestThreadMap::GetInstance()->FindThread(static_cast<pid_t>(pid)) != nullptr) {
+    GuestThreadMap::GetInstance()->RemoveThread(static_cast<pid_t>(pid));
+  }
+  GuestThread::Destroy(info.thread);
+  errno = error;
+  return static_cast<pid_t>(pid);
+}
+
 }  // namespace
 
 pid_t CloneGuestThread(GuestThread* thread,
@@ -153,6 +232,9 @@ pid_t CloneGuestThread(GuestThread* thread,
                        GuestAddr parent_tid,
                        GuestAddr new_tls,
                        GuestAddr child_tid) {
+  if (IsVfork(flags)) {
+    return CloneVfork(thread, flags, guest_stack_top, parent_tid, new_tls, child_tid);
+  }
   if (!CanUseHostPthread(flags, guest_stack_top)) {
     return CloneGuestThreadSharedHostTls(
         thread, flags, guest_stack_top, parent_tid, new_tls, child_tid);

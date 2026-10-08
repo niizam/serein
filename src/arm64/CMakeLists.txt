@@ -51,7 +51,7 @@ target_link_libraries(bb_code_gen_lib_arm64 PUBLIC
 set(BB_GOP ${BB}/guest_os_primitives)
 add_library(bb_guest_os_primitives_arm64 STATIC
   guest_os_primitives/guest_signal.cc
-  guest_os_primitives/guest_thread_host_pthread.cc
+  guest_os_primitives/guest_clone.cc
   guest_os_primitives/guest_signal_handling_arch.cc
   guest_os_primitives/gen_syscall_numbers_x86_64.cc
   ${BB_GOP}/guest_map_shadow.cc
@@ -66,8 +66,9 @@ add_library(bb_guest_os_primitives_arm64 STATIC
   ${BB_GOP}/guest_signal_action_arch.cc
   ${BB_GOP}/guest_thread_pthread_create_arch.cc
   ${BB_GOP}/unmap_and_exit_x86_64.S)
-# Guest threads get host pthreads (guest_thread_host_pthread.cc); upstream's
-# shared-host-TLS versions stay available under new names for the other cases.
+# Guest threads get host pthreads and vfork keeps the kernel register state
+# (guest_clone.cc); upstream's shared-host-TLS versions stay available under
+# new names for the other cases.
 set_source_files_properties(${BB_GOP}/guest_thread_clone.cc PROPERTIES
   COMPILE_DEFINITIONS "CloneGuestThread=CloneGuestThreadSharedHostTls")
 set_source_files_properties(${BB}/kernel_api/runtime_bridge.cc PROPERTIES
