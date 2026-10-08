@@ -29,6 +29,8 @@ include(cmake/deps.cmake)
 include(cmake/flags.cmake)
 # Upstream Berberis modules, generated from Android.bp by tools/build/regen_cmake.sh.
 include(cmake/generated/host_x86_64.cmake)
+# Our ARM64 guest (decoder, interpreter, runner). Before smoke tests, which use its runner.
+add_subdirectory(src/arm64)
 include(cmake/smoke_tests.cmake)
 
 # Unit tests of the upstream ARM64 guest scaffolding. Upstream only runs these
