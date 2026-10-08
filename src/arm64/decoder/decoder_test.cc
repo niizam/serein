@@ -33,6 +33,8 @@ using AnyArgs = std::variant<std::monostate,
                              LoadStoreImmArgs,
                              LoadStoreRegArgs,
                              LoadStorePairArgs,
+                             OrderedArgs,
+                             AtomicArgs,
                              LogicalShiftedArgs,
                              AddSubShiftedArgs,
                              AddSubExtendedArgs,
@@ -71,6 +73,8 @@ class Recorder {
   void LoadStoreImm(const LoadStoreImmArgs& a) { Record("LoadStoreImm", a); }
   void LoadStoreReg(const LoadStoreRegArgs& a) { Record("LoadStoreReg", a); }
   void LoadStorePair(const LoadStorePairArgs& a) { Record("LoadStorePair", a); }
+  void Ordered(const OrderedArgs& a) { Record("Ordered", a); }
+  void Atomic(const AtomicArgs& a) { Record("Atomic", a); }
   void LogicalShifted(const LogicalShiftedArgs& a) { Record("LogicalShifted", a); }
   void AddSubShifted(const AddSubShiftedArgs& a) { Record("AddSubShifted", a); }
   void AddSubExtended(const AddSubExtendedArgs& a) { Record("AddSubExtended", a); }
@@ -382,7 +386,88 @@ TEST(Arm64Decoder, LoadStoreSingle) {
   EXPECT_EQ(DecodeName(0xb8c00441), "Undefined");  // size=10 opc=11 post-index
   EXPECT_EQ(DecodeName(0xf8800c41), "Undefined");  // prfm pre-index form
   EXPECT_EQ(DecodeName(0x3d400000), "Undefined");  // ldr b0, [x0] (SIMD&FP, M4)
-  EXPECT_EQ(DecodeName(0xc85f7c20), "Undefined");  // ldxr x0, [x1] (not yet)
+}
+
+TEST(Arm64Decoder, Exclusives) {
+  struct {
+    uint32_t insn;
+    OrderedOp op;
+    uint8_t size_log2;
+    bool pair, acquire, release;
+  } kCases[] = {
+      {0xc85f7c20, OrderedOp::kLoadExclusive, 3, false, false, false},   // ldxr x0, [x1]
+      {0x085fffe2, OrderedOp::kLoadExclusive, 0, false, true, false},    // ldaxrb w2, [sp]
+      {0xc8037ca4, OrderedOp::kStoreExclusive, 3, false, false, false},  // stxr w3, x4, [x5]
+      {0x4803fca4, OrderedOp::kStoreExclusive, 1, false, false, true},   // stlxrh w3, w4, [x5]
+      {0xc87f0440, OrderedOp::kLoadExclusive, 3, true, false, false},    // ldxp x0, x1, [x2]
+      {0x887f8440, OrderedOp::kLoadExclusive, 2, true, true, false},     // ldaxp w0, w1, [x2]
+      {0xc82314c4, OrderedOp::kStoreExclusive, 3, true, false, false},   // stxp w3, x4, x5, [x6]
+      {0x882394c4, OrderedOp::kStoreExclusive, 2, true, false, true},    // stlxp w3, w4, w5, [x6]
+      {0xc8dffc20, OrderedOp::kLoadAcquire, 3, false, true, false},      // ldar x0, [x1]
+      {0x08dffc20, OrderedOp::kLoadAcquire, 0, false, true, false},      // ldarb w0, [x1]
+      {0x889ffc20, OrderedOp::kStoreRelease, 2, false, false, true},     // stlr w0, [x1]
+      {0x489fffe0, OrderedOp::kStoreRelease, 1, false, false, true},     // stlrh w0, [sp]
+      {0xc8a07c41, OrderedOp::kCompareAndSwap, 3, false, false, false},  // cas x0, x1, [x2]
+      {0x88e0fc41, OrderedOp::kCompareAndSwap, 2, false, true, true},    // casal w0, w1, [x2]
+      {0x08e07c41, OrderedOp::kCompareAndSwap, 0, false, true, false},   // casab w0, w1, [x2]
+      {0x48a0fc41, OrderedOp::kCompareAndSwap, 1, false, false, true},   // caslh w0, w1, [x2]
+      {0x48207c82, OrderedOp::kCompareAndSwap, 3, true, false, false},   // casp x0, x1, x2, x3, [x4]
+      {0x0864ffe6, OrderedOp::kCompareAndSwap, 2, true, true, true},     // caspal w4.., [sp]
+      {0xf8bfc020, OrderedOp::kLoadAcquire, 3, false, true, false},      // ldapr x0, [x1]
+      {0x38bfc020, OrderedOp::kLoadAcquire, 0, false, true, false},      // ldaprb w0, [x1]
+  };
+  for (auto t : kCases) {
+    auto a = DecodeAs<OrderedArgs>(t.insn, "Ordered");
+    EXPECT_EQ(a.op, t.op) << std::hex << t.insn;
+    EXPECT_EQ(a.size_log2, t.size_log2) << std::hex << t.insn;
+    EXPECT_EQ(a.pair, t.pair) << std::hex << t.insn;
+    EXPECT_EQ(a.acquire, t.acquire) << std::hex << t.insn;
+    EXPECT_EQ(a.release, t.release) << std::hex << t.insn;
+  }
+  auto a = DecodeAs<OrderedArgs>(0xc82314c4, "Ordered");  // stxp w3, x4, x5, [x6]
+  EXPECT_EQ(a.rs, 3);
+  EXPECT_EQ(a.rt, 4);
+  EXPECT_EQ(a.rt2, 5);
+  EXPECT_EQ(a.rn, 6);
+  a = DecodeAs<OrderedArgs>(0x0864ffe6, "Ordered");  // caspal w4, w5, w6, w7, [sp]
+  EXPECT_EQ(a.rs, 4);
+  EXPECT_EQ(a.rt, 6);
+  EXPECT_EQ(a.rn, kRegSP);
+  EXPECT_EQ(DecodeName(0x48217c82), "Undefined");  // casp with odd Rs
+  EXPECT_EQ(DecodeName(0xc8df7c20), "Undefined");  // ldlar (FEAT_LOR)
+}
+
+TEST(Arm64Decoder, LseAtomics) {
+  struct {
+    uint32_t insn;
+    AtomicOp op;
+    uint8_t size_log2;
+    bool acquire, release;
+  } kCases[] = {
+      {0xf8200041, AtomicOp::kAdd, 3, false, false},  // ldadd x0, x1, [x2]
+      {0xb8e00041, AtomicOp::kAdd, 2, true, true},    // ldaddal w0, w1, [x2]
+      {0x38201041, AtomicOp::kClr, 0, false, false},  // ldclrb w0, w1, [x2]
+      {0x78602041, AtomicOp::kEor, 1, false, true},   // ldeorlh w0, w1, [x2]
+      {0xf8a03041, AtomicOp::kSet, 3, true, false},   // ldseta x0, x1, [x2]
+      {0xb8204041, AtomicOp::kSmax, 2, false, false}, // ldsmax w0, w1, [x2]
+      {0xf8205041, AtomicOp::kSmin, 3, false, false}, // ldsmin x0, x1, [x2]
+      {0xb8206041, AtomicOp::kUmax, 2, false, false}, // ldumax w0, w1, [x2]
+      {0xf8e07041, AtomicOp::kUmin, 3, true, true},   // lduminal x0, x1, [x2]
+      {0xf8208041, AtomicOp::kSwp, 3, false, false},  // swp x0, x1, [x2]
+      {0x38e08041, AtomicOp::kSwp, 0, true, true},    // swpalb w0, w1, [x2]
+  };
+  for (auto t : kCases) {
+    auto a = DecodeAs<AtomicArgs>(t.insn, "Atomic");
+    EXPECT_EQ(a.op, t.op) << std::hex << t.insn;
+    EXPECT_EQ(a.size_log2, t.size_log2) << std::hex << t.insn;
+    EXPECT_EQ(a.acquire, t.acquire) << std::hex << t.insn;
+    EXPECT_EQ(a.release, t.release) << std::hex << t.insn;
+  }
+  auto a = DecodeAs<AtomicArgs>(0xb820005f, "Atomic");  // stadd w0, [x2]
+  EXPECT_EQ(a.rs, 0);
+  EXPECT_EQ(a.rt, kRegZR);
+  EXPECT_EQ(a.rn, 2);
+  EXPECT_EQ(DecodeName(0xf8209041), "Undefined");  // o3=1 opc=001 (unallocated)
 }
 
 TEST(Arm64Decoder, LogicalAndAddSubRegister) {
@@ -529,7 +614,6 @@ TEST(Arm64Decoder, UndefinedClasses) {
   EXPECT_EQ(DecodeName(0x00000000), "Undefined");  // udf #0
   EXPECT_EQ(DecodeName(0x1e204020), "Undefined");  // fmov s0, s1 (SIMD&FP, M4)
   EXPECT_EQ(DecodeName(0x04a03020), "Undefined");  // SVE
-  EXPECT_EQ(DecodeName(0xf8200020), "Undefined");  // ldadd x0, x0, [x1] (LSE, not yet)
 }
 
 // The decoded bitmask immediate must match the definition for every valid

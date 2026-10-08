@@ -13,8 +13,9 @@
 // Register operands: 0..30 = X/W registers, kRegZR (31) = zero register,
 // kRegSP (32) = stack pointer.
 //
-// Coverage (M2): the integer subset of ARMv8.0-A. SIMD&FP, SVE/SME, exclusives,
-// LSE atomics, and system instructions other than those listed are Undefined().
+// Coverage (M2): the integer subset of ARMv8.0-A plus FEAT_LSE atomics and
+// FEAT_LRCPC LDAPR. SIMD&FP, SVE/SME and system instructions other than those
+// listed are Undefined().
 // See docs/arm64-port.md.
 
 #ifndef BERBERIS_DECODER_ARM64_DECODER_H_
@@ -179,6 +180,31 @@ struct LoadStorePairArgs {  // LDP, STP, LDPSW, LDNP, STNP
   uint8_t rt, rt2, rn;
   IndexMode mode;
   int64_t offset;  // already scaled
+};
+
+enum class OrderedOp : uint8_t {
+  kLoadExclusive,   // LDXR*, LDAXR*, LDXP, LDAXP
+  kStoreExclusive,  // STXR*, STLXR*, STXP, STLXP (status in rs)
+  kLoadAcquire,     // LDAR*, LDAPR* (RCpc; we give it LDAR's stronger ordering)
+  kStoreRelease,    // STLR*
+  kCompareAndSwap,  // CAS*, CASP* (compare value in rs, result back to rs)
+};
+
+struct OrderedArgs {  // load/store exclusive, load-acquire/store-release, CAS (FEAT_LSE)
+  OrderedOp op;
+  uint8_t size_log2;  // access size, or element size for pairs
+  bool pair;          // LDXP/STXP/CASP: two registers (rt, rt2) / (rs, rs+1, rt, rt+1)
+  bool acquire, release;
+  uint8_t rs, rt, rt2, rn;
+};
+
+enum class AtomicOp : uint8_t { kAdd, kClr, kEor, kSet, kSmax, kSmin, kUmax, kUmin, kSwp };
+
+struct AtomicArgs {  // LD<op>, ST<op> (alias with rt = ZR), SWP (FEAT_LSE)
+  AtomicOp op;
+  uint8_t size_log2;
+  bool acquire, release;
+  uint8_t rs, rt, rn;
 };
 
 // ---- Data processing -- register ----
@@ -656,6 +682,9 @@ class Decoder {
     if (Bit(26)) {  // V: SIMD&FP registers (M4)
       return consumer_->Undefined();
     }
+    if ((insn_ & 0x3f000000) == 0x08000000) {
+      return DecodeLoadStoreOrdered();
+    }
     if ((insn_ & 0x3b000000) == 0x18000000) {
       return DecodeLoadLiteral();
     }
@@ -671,8 +700,92 @@ class Decoder {
     if ((insn_ & 0x3b000000) == 0x39000000) {
       return DecodeLoadStoreUnsignedImm();
     }
-    // Exclusives, load-acquire/store-release, LSE atomics, LDRA*, RCpc, MOPS, ...
+    if ((insn_ & 0x3b200c00) == 0x38200000) {
+      return DecodeAtomic();
+    }
+    // LDRA* (PAC), RCpc unscaled (LDAPUR/STLUR), MOPS, LOR, ...
     return consumer_->Undefined();
+  }
+
+  // Load/store exclusive, load-acquire/store-release, compare and swap:
+  // size [31:30], o2 [23], L [22], o1 [21], Rs [20:16], o0 [15], Rt2 [14:10].
+  void DecodeLoadStoreOrdered() {
+    uint32_t size = Bits(31, 30);
+    bool o2 = Bit(23), load = Bit(22), o1 = Bit(21), o0 = Bit(15);
+    OrderedArgs args{
+        .op = OrderedOp::kLoadExclusive,
+        .size_log2 = static_cast<uint8_t>(size),
+        .pair = false,
+        .acquire = load && o0,
+        .release = !load && o0,
+        .rs = Reg(16),
+        .rt = Reg(0),
+        .rt2 = Reg(10),
+        .rn = RegOrSP(5),
+    };
+    if (!o2 && !o1) {  // LDXR, LDAXR, STXR, STLXR
+      args.op = load ? OrderedOp::kLoadExclusive : OrderedOp::kStoreExclusive;
+    } else if (!o2 && o1 && size >= 2) {  // LDXP, LDAXP, STXP, STLXP
+      args.op = load ? OrderedOp::kLoadExclusive : OrderedOp::kStoreExclusive;
+      args.pair = true;
+    } else if (!o2 && o1) {  // CASP, CASPA, CASPL, CASPAL: size 0 = W pairs, 1 = X pairs
+      // Rs and Rt name even/odd register pairs; odd numbers are UNDEFINED.
+      if ((args.rs & 1) || (args.rt & 1)) {
+        return consumer_->Undefined();
+      }
+      args.op = OrderedOp::kCompareAndSwap;
+      args.pair = true;
+      args.size_log2 = static_cast<uint8_t>(size + 2);
+      args.acquire = load;
+      args.release = o0;
+    } else if (o2 && !o1) {  // LDAR, STLR; o0 = 0 is LDLAR/STLLR (FEAT_LOR)
+      if (!o0) {
+        return consumer_->Undefined();
+      }
+      args.op = load ? OrderedOp::kLoadAcquire : OrderedOp::kStoreRelease;
+    } else {  // CAS, CASA, CASL, CASAL (and B/H variants)
+      args.op = OrderedOp::kCompareAndSwap;
+      args.acquire = load;
+      args.release = o0;
+    }
+    consumer_->Ordered(args);
+  }
+
+  // Atomic memory operations: size [31:30], A [23], R [22], Rs [20:16], o3 [15], opc [14:12].
+  void DecodeAtomic() {
+    uint32_t size = Bits(31, 30);
+    bool acquire = Bit(23), release = Bit(22);
+    uint32_t o3_opc = Bits(15, 12);
+    if (o3_opc == 0b1100 && acquire && !release) {  // LDAPR, LDAPRB, LDAPRH (FEAT_LRCPC)
+      return consumer_->Ordered(OrderedArgs{
+          .op = OrderedOp::kLoadAcquire,
+          .size_log2 = static_cast<uint8_t>(size),
+          .pair = false,
+          .acquire = true,
+          .release = false,
+          .rs = Reg(16),
+          .rt = Reg(0),
+          .rt2 = kRegZR,
+          .rn = RegOrSP(5),
+      });
+    }
+    AtomicOp op;
+    if (o3_opc < 0b1000) {
+      op = static_cast<AtomicOp>(o3_opc);
+    } else if (o3_opc == 0b1000) {
+      op = AtomicOp::kSwp;
+    } else {
+      return consumer_->Undefined();
+    }
+    consumer_->Atomic(AtomicArgs{
+        .op = op,
+        .size_log2 = static_cast<uint8_t>(size),
+        .acquire = acquire,
+        .release = release,
+        .rs = Reg(16),
+        .rt = Reg(0),
+        .rn = RegOrSP(5),
+    });
   }
 
   void DecodeLoadLiteral() {

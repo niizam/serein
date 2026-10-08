@@ -9,7 +9,7 @@
 // which makes a divergence easy to pin down with diff.
 //
 //   aarch64-linux-gnu-gcc -O2 -static -nostdlib -ffreestanding -fno-stack-protector \
-//       -mgeneral-regs-only insn_selftest_arm64.c
+//       -mgeneral-regs-only -march=armv8.2-a+crc+lse+rcpc insn_selftest_arm64.c
 
 typedef unsigned long u64;
 
@@ -79,12 +79,12 @@ static const u64 kValues[] = {
 
 static const u64 kFlags[] = {0, 0x20000000 /* C */, 0x60000000 /* ZC */, 0x90000000 /* NV */};
 
-static u64 mem[4];
+static u64 mem[4] __attribute__((aligned(16)));
 
 typedef void (*TestFn)(u64 a, u64 b, u64 flags_in, u64* res, u64* flags_out);
 
 // body: asm using %[res] (initially 0), %[a], %[b], %[m] (pointer to mem,
-// which holds {a, b, ~a, ~b}); x9 and x10 are scratch. NZCV is set from
+// which holds {a, b, ~a, ~b}, 16-byte aligned); x9-x13 are scratch. NZCV is set from
 // flags_in before the body.
 #define T(fn, body)                                                                    \
   static void fn(u64 a, u64 b, u64 flags_in, u64* res_out, u64* flags_out) {           \
@@ -96,7 +96,7 @@ typedef void (*TestFn)(u64 a, u64 b, u64 flags_in, u64* res, u64* flags_out);
     __asm__ volatile("msr nzcv, %[fin]\n" body "\nmrs %[fl], nzcv"                     \
                      : [res] "+&r"(res), [fl] "=&r"(fl)                                \
                      : [a] "r"(a), [b] "r"(b), [fin] "r"(flags_in), [m] "r"(mem)       \
-                     : "x9", "x10", "memory", "cc");                                   \
+                     : "x9", "x10", "x11", "x12", "x13", "memory", "cc");                                   \
     *res_out = res;                                                                    \
     *flags_out = fl;                                                                   \
   }
@@ -247,6 +247,40 @@ T(strb_pre, "mov x9, %[m]\nstrb %w[b], [x9, #5]!\nldr %[res], [%[m]]\nadd %[res]
 T(stp_post_w, "mov x9, %[m]\nstp %w[b], %w[a], [x9], #12\nldr %[res], [%[m]]\nsub %[res], %[res], x9")
 T(stur_w, "stur %w[a], [%[m], #13]\nldr %[res], [%[m], #8]")
 
+// Exclusives, acquire/release (single-threaded: store-exclusives succeed).
+T(ldxr_stxr_x, "ldxr x9, [%[m]]\nadd x9, x9, %[b]\nstxr w10, x9, [%[m]]\nldr %[res], [%[m]]\nadd %[res], %[res], x10, lsl #32")
+T(ldaxrb_stlxrb, "ldaxrb w9, [%[m], #0]\neor w9, w9, %w[b]\nstlxrb w10, w9, [%[m]]\nldr %[res], [%[m]]\nadd %[res], %[res], x10, lsl #40")
+T(ldxrh_stxrh, "add x11, %[m], #6\nldxrh w9, [x11]\nadd w9, w9, %w[b]\nstxrh w10, w9, [x11]\nldr %[res], [%[m]]")
+T(ldxp_stxp_x, "ldxp x9, x10, [%[m]]\neor x9, x9, x10\nstxp w11, x9, %[b], [%[m]]\nldp x9, %[res], [%[m]]\nadd %[res], %[res], x9\nadd %[res], %[res], x11, lsl #8")
+T(ldaxp_stlxp_w, "ldaxp w9, w10, [%[m]]\nadd w9, w9, w10\nstlxp w11, w10, w9, [%[m]]\nldr %[res], [%[m]]\nadd %[res], %[res], x11, lsl #8")
+T(stxr_no_reservation, "clrex\nstxr w10, %[b], [%[m]]\nldr %[res], [%[m]]\nadd %[res], %[res], x10")
+T(stlrh_ldar, "stlrh %w[b], [%[m]]\nldar %[res], [%[m]]")
+T(stlr_w_ldarb, "stlr %w[b], [%[m], #0]\nldarb %w[res], [%[m]]\nldr x9, [%[m]]\neor %[res], %[res], x9")
+T(ldapr_x, "ldapr %[res], [%[m]]")
+T(ldaprh_w, "add x9, %[m], #10\nldaprh %w[res], [x9]")
+// LSE compare-and-swap (mem[0] = a: x9 = a succeeds, x9 = b succeeds only if a == b).
+T(cas_x_hit, "mov x9, %[a]\ncas x9, %[b], [%[m]]\nldr %[res], [%[m]]\neor %[res], %[res], x9")
+T(casal_w_try, "mov x9, %[b]\ncasal w9, %w[a], [%[m]]\nldr %[res], [%[m]]\nadd %[res], %[res], x9, lsl #1")
+T(casb_try, "mov x9, %[b]\ncasb w9, %w[b], [%[m]]\nldr %[res], [%[m]]\nadd %[res], %[res], x9, lsl #3")
+T(caslh_hit, "mov x9, %[a]\ncaslh w9, %w[b], [%[m]]\nldr %[res], [%[m]]\neor %[res], %[res], x9")
+T(casp_x, "mov x10, %[a]\nmov x11, %[b]\nmvn x12, %[a]\nmov x13, %[a]\ncasp x10, x11, x12, x13, [%[m]]\nldp x9, %[res], [%[m]]\nadd %[res], %[res], x9\nadd %[res], %[res], x10\neor %[res], %[res], x11")
+T(caspa_w_try, "mov x10, %[b]\nmov x11, %[a]\nmov x12, #5\nmov x13, #6\ncaspa w10, w11, w12, w13, [%[m]]\nldr %[res], [%[m]]\nadd %[res], %[res], x10\neor %[res], %[res], x11, lsl #7")
+// LSE atomic read-modify-write (mem[0] = a, operand b; result mixes old value and memory).
+T(ldadd_x, "ldadd %[b], x9, [%[m]]\nldr %[res], [%[m]]\neor %[res], %[res], x9, ror #11")
+T(ldaddal_w, "ldaddal %w[b], w9, [%[m]]\nldr %[res], [%[m]]\neor %[res], %[res], x9, ror #11")
+T(ldclrb, "ldclrb %w[b], w9, [%[m]]\nldr %[res], [%[m]]\neor %[res], %[res], x9, ror #11")
+T(ldeorh, "ldeorlh %w[b], w9, [%[m]]\nldr %[res], [%[m]]\neor %[res], %[res], x9, ror #11")
+T(ldset_x, "ldseta %[b], x9, [%[m]]\nldr %[res], [%[m]]\neor %[res], %[res], x9, ror #11")
+T(ldsmax_w, "ldsmax %w[b], w9, [%[m]]\nldr %[res], [%[m]]\neor %[res], %[res], x9, ror #11")
+T(ldsmin_x, "ldsmin %[b], x9, [%[m]]\nldr %[res], [%[m]]\neor %[res], %[res], x9, ror #11")
+T(ldsmaxb, "ldsmaxb %w[b], w9, [%[m]]\nldr %[res], [%[m]]\neor %[res], %[res], x9, ror #11")
+T(ldumax_w, "ldumax %w[b], w9, [%[m]]\nldr %[res], [%[m]]\neor %[res], %[res], x9, ror #11")
+T(ldumin_x, "lduminal %[b], x9, [%[m]]\nldr %[res], [%[m]]\neor %[res], %[res], x9, ror #11")
+T(lduminh, "lduminh %w[b], w9, [%[m]]\nldr %[res], [%[m]]\neor %[res], %[res], x9, ror #11")
+T(swp_x, "swp %[b], x9, [%[m]]\nldr %[res], [%[m]]\neor %[res], %[res], x9, ror #11")
+T(swpalb, "swpalb %w[b], w9, [%[m]]\nldr %[res], [%[m]]\neor %[res], %[res], x9, ror #11")
+T(stadd_w, "stadd %w[b], [%[m]]\nldr %[res], [%[m]]")
+
 #define E(fn) {#fn, fn},
 static const struct {
   const char* name;
@@ -386,6 +420,36 @@ static const struct {
     E(strb_pre)
     E(stp_post_w)
     E(stur_w)
+    E(ldxr_stxr_x)
+    E(ldaxrb_stlxrb)
+    E(ldxrh_stxrh)
+    E(ldxp_stxp_x)
+    E(ldaxp_stlxp_w)
+    E(stxr_no_reservation)
+    E(stlrh_ldar)
+    E(stlr_w_ldarb)
+    E(ldapr_x)
+    E(ldaprh_w)
+    E(cas_x_hit)
+    E(casal_w_try)
+    E(casb_try)
+    E(caslh_hit)
+    E(casp_x)
+    E(caspa_w_try)
+    E(ldadd_x)
+    E(ldaddal_w)
+    E(ldclrb)
+    E(ldeorh)
+    E(ldset_x)
+    E(ldsmax_w)
+    E(ldsmin_x)
+    E(ldsmaxb)
+    E(ldumax_w)
+    E(ldumin_x)
+    E(lduminh)
+    E(swp_x)
+    E(swpalb)
+    E(stadd_w)
 };
 
 __attribute__((noreturn, used)) void c_start(long* sp) {

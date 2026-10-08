@@ -457,6 +457,152 @@ TEST_F(Arm64InterpreterTest, LoadStoreRegisterOffsetAndPairs) {
   EXPECT_EQ(X(2), 0x0123456789abcdefu);
 }
 
+TEST_F(Arm64InterpreterTest, Exclusives) {
+  alignas(16) uint64_t mem[2] = {0x1111, 0x2222};
+  X(1) = ToGuestAddr(&mem[0]);
+  X(5) = ToGuestAddr(&mem[0]);
+  Run({0xc85f7c20});  // ldxr x0, [x1]
+  EXPECT_EQ(X(0), 0x1111u);
+  X(4) = 0x3333;
+  X(3) = 7;
+  Run({0xc8037ca4});  // stxr w3, x4, [x5]
+  EXPECT_EQ(X(3), 0u);  // success
+  EXPECT_EQ(mem[0], 0x3333u);
+  X(3) = 7;
+  Run({0xc8037ca4});  // no reservation any more
+  EXPECT_EQ(X(3), 1u);
+  EXPECT_EQ(mem[0], 0x3333u);
+
+  // A plain store between the exclusives changes the value: the store fails.
+  Run({0xc85f7c20});  // ldxr x0, [x1]
+  mem[0] = 0x4444;
+  Run({0xc8037ca4});  // stxr w3, x4, [x5]
+  EXPECT_EQ(X(3), 1u);
+  EXPECT_EQ(mem[0], 0x4444u);
+
+  // CLREX drops the reservation.
+  Run({0xc85f7c20, 0xd5033f5f});  // ldxr x0, [x1]; clrex
+  Run({0xc8037ca4});
+  EXPECT_EQ(X(3), 1u);
+
+  // Pairs.
+  X(2) = ToGuestAddr(&mem[0]);
+  X(6) = ToGuestAddr(&mem[0]);
+  Run({0xc87f0440});  // ldxp x0, x1, [x2]
+  EXPECT_EQ(X(0), 0x4444u);
+  EXPECT_EQ(X(1), 0x2222u);
+  X(4) = 0xaaaa;
+  X(5) = 0xbbbb;
+  Run({0xc82314c4});  // stxp w3, x4, x5, [x6]
+  EXPECT_EQ(X(3), 0u);
+  EXPECT_EQ(mem[0], 0xaaaau);
+  EXPECT_EQ(mem[1], 0xbbbbu);
+  Run({0x887f8440});  // ldaxp w0, w1, [x2]
+  EXPECT_EQ(X(0), 0xaaaau);
+  EXPECT_EQ(X(1), 0u);  // high half of mem[0]
+  X(4) = 0x12345678;
+  X(5) = 0x9abcdef0;
+  Run({0x882394c4});  // stlxp w3, w4, w5, [x6]
+  EXPECT_EQ(X(3), 0u);
+  EXPECT_EQ(mem[0], 0x9abcdef012345678u);
+  EXPECT_EQ(mem[1], 0xbbbbu);
+}
+
+TEST_F(Arm64InterpreterTest, AcquireRelease) {
+  uint64_t mem = 0x8899aabbccddeeff;
+  X(1) = ToGuestAddr(&mem);
+  Run({0x08dffc20});  // ldarb w0, [x1]
+  EXPECT_EQ(X(0), 0xffu);
+  Run({0xf8bfc020});  // ldapr x0, [x1]
+  EXPECT_EQ(X(0), 0x8899aabbccddeeffu);
+  X(0) = 0xffffffff00000001;
+  Run({0x889ffc20});  // stlr w0, [x1]
+  EXPECT_EQ(mem, 0x8899aabb00000001u);
+}
+
+TEST_F(Arm64InterpreterTest, CompareAndSwap) {
+  uint64_t mem = 5;
+  X(2) = ToGuestAddr(&mem);
+  X(0) = 5;
+  X(1) = 9;
+  Run({0xc8a07c41});  // cas x0, x1, [x2]
+  EXPECT_EQ(mem, 9u);
+  EXPECT_EQ(X(0), 5u);  // old value
+  X(0) = 5;
+  X(1) = 11;
+  Run({0xc8a07c41});  // mismatch: memory unchanged, x0 = old value
+  EXPECT_EQ(mem, 9u);
+  EXPECT_EQ(X(0), 9u);
+
+  mem = 0x1ff;
+  X(0) = 0xffffffffffffffff;  // only the low byte is compared
+  X(1) = 0x22;
+  Run({0x08e07c41});  // casab w0, w1, [x2]
+  EXPECT_EQ(mem, 0x122u);
+  EXPECT_EQ(X(0), 0xffu);
+
+  alignas(16) uint64_t pair[2] = {1, 2};
+  X(4) = ToGuestAddr(&pair[0]);
+  X(0) = 1;
+  X(1) = 2;
+  X(2) = 3;
+  X(3) = 4;
+  Run({0x48207c82});  // casp x0, x1, x2, x3, [x4]
+  EXPECT_EQ(pair[0], 3u);
+  EXPECT_EQ(pair[1], 4u);
+  EXPECT_EQ(X(0), 1u);
+  EXPECT_EQ(X(1), 2u);
+  Run({0x48207c82});  // now mismatching
+  EXPECT_EQ(pair[0], 3u);
+  EXPECT_EQ(X(0), 3u);
+  EXPECT_EQ(X(1), 4u);
+
+  uint64_t wpair = 0x0000000200000001;
+  state_.cpu.sp = ToGuestAddr(&wpair);
+  X(4) = 1;
+  X(5) = 2;
+  X(6) = 0x30;
+  X(7) = 0x40;
+  Run({0x0864ffe6});  // caspal w4, w5, w6, w7, [sp]
+  EXPECT_EQ(wpair, 0x0000004000000030u);
+}
+
+TEST_F(Arm64InterpreterTest, LseAtomics) {
+  uint64_t mem = 10;
+  X(2) = ToGuestAddr(&mem);
+  X(0) = 5;
+  Run({0xf8200041});  // ldadd x0, x1, [x2]
+  EXPECT_EQ(X(1), 10u);
+  EXPECT_EQ(mem, 15u);
+  mem = 0xff;
+  X(0) = 0x0f;
+  Run({0x38201041});  // ldclrb w0, w1, [x2]
+  EXPECT_EQ(X(1), 0xffu);
+  EXPECT_EQ(mem, 0xf0u);
+  mem = 0x00000000fffffff0;  // -16 as int32
+  X(0) = 3;
+  Run({0xb8204041});  // ldsmax w0, w1, [x2]
+  EXPECT_EQ(X(1), 0xfffffff0u);
+  EXPECT_EQ(mem, 3u);
+  X(0) = 0xfffffffe;  // -2
+  Run({0xb8206041});  // ldumax w0, w1, [x2]: unsigned 0xfffffffe > 3
+  EXPECT_EQ(mem, 0xfffffffeu);
+  mem = 7;
+  X(0) = ~uint64_t{0};
+  Run({0xf8205041});  // ldsmin x0, x1, [x2]
+  EXPECT_EQ(mem, ~uint64_t{0});
+  X(0) = 1;
+  Run({0xf8e07041});  // lduminal x0, x1, [x2]
+  EXPECT_EQ(mem, 1u);
+  X(0) = 0x77;
+  Run({0xf8208041});  // swp x0, x1, [x2]
+  EXPECT_EQ(X(1), 1u);
+  EXPECT_EQ(mem, 0x77u);
+  X(0) = 1;
+  Run({0xb820005f});  // stadd w0, [x2]
+  EXPECT_EQ(mem, 0x78u);
+}
+
 TEST_F(Arm64InterpreterTest, Branches) {
   EXPECT_EQ(Step(0x14000100), 0x400);  // b .+0x400
   EXPECT_EQ(Step(0x97ffff00), -0x400);  // bl .-0x400

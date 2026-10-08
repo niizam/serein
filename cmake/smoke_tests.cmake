@@ -48,7 +48,7 @@ if(BB_AARCH64_CC)
   # output, which was produced by qemu-aarch64 (see the source's header).
   set(_selftest_expected ${CMAKE_SOURCE_DIR}/tests/smoke/insn_selftest_arm64.expected)
   bb_guest_program_src(insn_selftest_arm64 ${BB_AARCH64_CC}
-    ${CMAKE_SOURCE_DIR}/tests/smoke/insn_selftest_arm64.c -mgeneral-regs-only -march=armv8-a+crc)
+    ${CMAKE_SOURCE_DIR}/tests/smoke/insn_selftest_arm64.c -mgeneral-regs-only -march=armv8.2-a+crc+lse+rcpc)
   add_test(NAME smoke_arm64_insn_selftest
     COMMAND sh -c "\"$0\" \"$1\" | diff -u \"$2\" -"
             $<TARGET_FILE:bb_program_runner_arm64> ${CMAKE_BINARY_DIR}/guest/insn_selftest_arm64

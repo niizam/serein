@@ -14,12 +14,14 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <type_traits>
 
 #include "berberis/decoder/arm64/decoder.h"
 #include "berberis/guest_state/guest_addr.h"
 #include "berberis/guest_state/guest_state.h"
 #include "berberis/kernel_api/run_guest_syscall.h"
 #include "berberis/runtime_primitives/interpret_helpers.h"
+#include "berberis/runtime_primitives/memory_region_reservation.h"
 
 namespace berberis {
 
@@ -113,6 +115,72 @@ uint64_t LoadValue(uint64_t addr, unsigned size) {
 
 void StoreValue(uint64_t addr, uint64_t value, unsigned size) {
   memcpy(ToHostAddr<void>(addr), &value, size);
+}
+
+// Atomic helpers on guest memory. All use sequentially consistent ordering:
+// x86 locked instructions are full barriers anyway, and it covers every
+// acquire/release variant. Accesses must be naturally aligned (as Arm requires).
+
+template <typename T>
+T CompareAndSwapValue(uint64_t addr, T expected, T desired) {
+  __atomic_compare_exchange_n(
+      ToHostAddr<T>(addr), &expected, desired, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+  return expected;  // the old memory value, whether or not the exchange happened
+}
+
+template <typename T>
+T AtomicRmwValue(AtomicOp op, uint64_t addr, T operand) {
+  T* ptr = ToHostAddr<T>(addr);
+  switch (op) {
+    case AtomicOp::kAdd:
+      return __atomic_fetch_add(ptr, operand, __ATOMIC_SEQ_CST);
+    case AtomicOp::kClr:
+      return __atomic_fetch_and(ptr, static_cast<T>(~operand), __ATOMIC_SEQ_CST);
+    case AtomicOp::kEor:
+      return __atomic_fetch_xor(ptr, operand, __ATOMIC_SEQ_CST);
+    case AtomicOp::kSet:
+      return __atomic_fetch_or(ptr, operand, __ATOMIC_SEQ_CST);
+    case AtomicOp::kSwp:
+      return __atomic_exchange_n(ptr, operand, __ATOMIC_SEQ_CST);
+    default:
+      break;
+  }
+  using S = std::make_signed_t<T>;
+  T old = __atomic_load_n(ptr, __ATOMIC_RELAXED);
+  T desired;
+  do {
+    switch (op) {
+      case AtomicOp::kSmax:
+        desired = static_cast<S>(old) > static_cast<S>(operand) ? old : operand;
+        break;
+      case AtomicOp::kSmin:
+        desired = static_cast<S>(old) < static_cast<S>(operand) ? old : operand;
+        break;
+      case AtomicOp::kUmax:
+        desired = old > operand ? old : operand;
+        break;
+      default:  // kUmin
+        desired = old < operand ? old : operand;
+        break;
+    }
+  } while (!__atomic_compare_exchange_n(
+      ptr, &old, desired, true, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED));
+  return old;
+}
+
+// Dispatches a size_log2 (0..3) to the unsigned type of that size.
+template <typename Fn>
+uint64_t WithSize(uint8_t size_log2, Fn fn) {
+  switch (size_log2) {
+    case 0:
+      return fn(uint8_t{});
+    case 1:
+      return fn(uint16_t{});
+    case 2:
+      return fn(uint32_t{});
+    default:
+      return fn(uint64_t{});
+  }
 }
 
 class Interpreter {
@@ -319,6 +387,46 @@ class Interpreter {
     if (args.mode != IndexMode::kOffset) {
       SetReg(true, args.rn, base + args.offset);
     }
+  }
+
+  void Ordered(const OrderedArgs& args) {
+    uint64_t addr = GetReg(true, args.rn);
+    switch (args.op) {
+      case OrderedOp::kLoadExclusive:
+        return LoadExclusive(args, addr);
+      case OrderedOp::kStoreExclusive:
+        return StoreExclusive(args, addr);
+      case OrderedOp::kLoadAcquire: {
+        // Covers LDAR (RCsc) and LDAPR (RCpc); on x86 this is a plain load.
+        uint64_t value = WithSize(args.size_log2, [&](auto t) -> uint64_t {
+          return __atomic_load_n(ToHostAddr<decltype(t)>(addr), __ATOMIC_SEQ_CST);
+        });
+        return SetReg(true, args.rt, value);
+      }
+      case OrderedOp::kStoreRelease: {
+        // A sequentially consistent store keeps STLR ordered before a later
+        // LDAR, which x86's plain stores would not (store-load reordering).
+        uint64_t value = GetReg(true, args.rt);
+        WithSize(args.size_log2, [&](auto t) -> uint64_t {
+          using T = decltype(t);
+          __atomic_store_n(ToHostAddr<T>(addr), static_cast<T>(value), __ATOMIC_SEQ_CST);
+          return 0;
+        });
+        return;
+      }
+      case OrderedOp::kCompareAndSwap:
+        return args.pair ? CompareAndSwapPair(args, addr) : CompareAndSwap(args, addr);
+    }
+  }
+
+  void Atomic(const AtomicArgs& args) {
+    uint64_t addr = GetReg(true, args.rn);
+    uint64_t operand = GetReg(true, args.rs);
+    uint64_t old = WithSize(args.size_log2, [&](auto t) -> uint64_t {
+      using T = decltype(t);
+      return AtomicRmwValue<T>(args.op, addr, static_cast<T>(operand));
+    });
+    SetReg(true, args.rt, old);  // already zero-extended from the access size
   }
 
   void LogicalShifted(const LogicalShiftedArgs& args) {
@@ -650,6 +758,79 @@ class Interpreter {
         break;
       case MemOp::kPrefetch:
         break;
+    }
+  }
+
+  // Exclusive monitor: upstream MemoryRegionReservation (16-byte granule, so
+  // it also covers 64-bit pairs). A store-exclusive succeeds if the granule
+  // still holds the value seen by the load-exclusive.
+  void LoadExclusive(const OrderedArgs& args, uint64_t addr) {
+    auto order = args.acquire ? std::memory_order_acquire : std::memory_order_relaxed;
+    if (!args.pair) {
+      uint64_t value = WithSize(args.size_log2, [&](auto t) -> uint64_t {
+        return MemoryRegionReservation::Load<decltype(t)>(&cpu_, addr, order);
+      });
+      SetReg(true, args.rt, value);
+    } else if (args.size_log2 == 2) {
+      uint64_t value = MemoryRegionReservation::Load<uint64_t>(&cpu_, addr, order);
+      SetReg(false, args.rt, value);
+      SetReg(false, args.rt2, value >> 32);
+    } else {
+      auto value = MemoryRegionReservation::Load<__uint128_t>(&cpu_, addr, order);
+      SetReg(true, args.rt, static_cast<uint64_t>(value));
+      SetReg(true, args.rt2, static_cast<uint64_t>(value >> 64));
+    }
+  }
+
+  void StoreExclusive(const OrderedArgs& args, uint64_t addr) {
+    auto order = args.release ? std::memory_order_release : std::memory_order_relaxed;
+    uint64_t first = GetReg(true, args.rt);
+    uint64_t second = GetReg(true, args.rt2);
+    uint32_t status;
+    if (!args.pair) {
+      status = static_cast<uint32_t>(WithSize(args.size_log2, [&](auto t) -> uint64_t {
+        using T = decltype(t);
+        return MemoryRegionReservation::Store<T>(&cpu_, addr, static_cast<T>(first), order);
+      }));
+    } else if (args.size_log2 == 2) {
+      uint64_t value = static_cast<uint32_t>(first) | (second << 32);
+      status = MemoryRegionReservation::Store<uint64_t>(&cpu_, addr, value, order);
+    } else {
+      __uint128_t value = first | (static_cast<__uint128_t>(second) << 64);
+      status = MemoryRegionReservation::Store<__uint128_t>(&cpu_, addr, value, order);
+    }
+    SetReg(false, args.rs, status);  // 0 = success, 1 = failure
+  }
+
+  void CompareAndSwap(const OrderedArgs& args, uint64_t addr) {
+    uint64_t expected = GetReg(true, args.rs);
+    uint64_t desired = GetReg(true, args.rt);
+    uint64_t old = WithSize(args.size_log2, [&](auto t) -> uint64_t {
+      using T = decltype(t);
+      return CompareAndSwapValue<T>(addr, static_cast<T>(expected), static_cast<T>(desired));
+    });
+    SetReg(true, args.rs, old);
+  }
+
+  // CASP: rs/rs+1 hold the expected pair, rt/rt+1 the new pair; the first
+  // register of each pair goes to the lower address.
+  void CompareAndSwapPair(const OrderedArgs& args, uint64_t addr) {
+    uint8_t rs2 = static_cast<uint8_t>(args.rs + 1);
+    uint8_t rt2 = static_cast<uint8_t>(args.rt + 1);
+    if (args.size_log2 == 2) {
+      uint64_t expected = GetReg(false, args.rs) | (GetReg(false, rs2) << 32);
+      uint64_t desired = GetReg(false, args.rt) | (GetReg(false, rt2) << 32);
+      uint64_t old = CompareAndSwapValue<uint64_t>(addr, expected, desired);
+      SetReg(false, args.rs, old);
+      SetReg(false, rs2, old >> 32);
+    } else {
+      __uint128_t expected =
+          GetReg(true, args.rs) | (static_cast<__uint128_t>(GetReg(true, rs2)) << 64);
+      __uint128_t desired =
+          GetReg(true, args.rt) | (static_cast<__uint128_t>(GetReg(true, rt2)) << 64);
+      __uint128_t old = CompareAndSwapValue<__uint128_t>(addr, expected, desired);
+      SetReg(true, args.rs, static_cast<uint64_t>(old));
+      SetReg(true, rs2, static_cast<uint64_t>(old >> 64));
     }
   }
 
