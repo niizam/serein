@@ -14,7 +14,8 @@
 // kRegSP (32) = stack pointer.
 //
 // Coverage (M2): the integer subset of ARMv8.0-A plus FEAT_LSE atomics and
-// FEAT_LRCPC LDAPR. SIMD&FP, SVE/SME and system instructions other than those
+// FEAT_LRCPC LDAPR; SIMD&FP loads/stores; the SIMD&FP data-processing subset
+// listed in decoder_simd.h. SVE/SME and system instructions other than those
 // listed are Undefined().
 // See docs/arm64-port.md.
 
@@ -22,6 +23,8 @@
 #define BERBERIS_DECODER_ARM64_DECODER_H_
 
 #include <cstdint>
+
+#include "berberis/decoder/arm64/decoder_simd.h"
 
 namespace berberis::arm64 {
 
@@ -168,6 +171,8 @@ enum class MemOp : uint8_t {
   kLoadSigned32,  // sign-extend to 32 bits, zero the upper half
   kLoadSigned64,  // sign-extend to 64 bits
   kPrefetch,      // PRFM / PRFUM: no architectural effect
+  kStoreFp,       // STR/STUR of a B/H/S/D/Q register (rt is a V register)
+  kLoadFp,        // LDR/LDUR into a B/H/S/D/Q register; the rest of Vt is zeroed
 };
 
 enum class IndexMode : uint8_t { kOffset, kPreIndex, kPostIndex };
@@ -197,10 +202,25 @@ struct LoadStoreRegArgs {  // LDR*/STR*/PRFM (register offset)
 
 struct LoadStorePairArgs {  // LDP, STP, LDPSW, LDNP, STNP
   bool load, sign_extend;  // sign_extend: LDPSW
-  uint8_t size_log2;       // 2 or 3
+  bool fp;                 // S/D/Q registers
+  uint8_t size_log2;       // 2 or 3 (integer); 2, 3 or 4 (fp)
   uint8_t rt, rt2, rn;
   IndexMode mode;
   int64_t offset;  // already scaled
+};
+
+struct SimdStructArgs {  // LD1-LD4/ST1-ST4 (multiple, single lane), LD1R-LD4R
+  bool load;
+  bool single;     // one lane (index) instead of whole registers
+  bool replicate;  // LDnR: load one element into all lanes
+  bool q;          // 128-bit registers (multiple, replicate)
+  uint8_t size_log2;  // element size
+  uint8_t selem;      // structure elements (registers per structure), 1..4
+  uint8_t rpt;        // multiple LD1/ST1 only: repeat count (registers), else 1
+  uint8_t index;      // single: lane index
+  uint8_t rt, rn;     // rt: first V register (wraps modulo 32)
+  bool post_index;
+  uint8_t rm;  // post-index register; kRegZR means "by the transfer size"
 };
 
 enum class OrderedOp : uint8_t {
@@ -328,7 +348,10 @@ class Decoder {
       case 0b0101:
       case 0b1101:
         return DecodeDataProcessingReg();
-      default:  // reserved, SME, SVE, SIMD&FP (x111)
+      case 0b0111:
+      case 0b1111:
+        return SimdDecoder<Consumer>(consumer_, insn_).Decode();
+      default:  // reserved, SME, SVE
         return consumer_->Undefined();
     }
   }
@@ -742,9 +765,26 @@ class Decoder {
     }
   }
 
+  // size [31:30] + opc [23:22] of the single-register forms with V=1.
+  static bool DecodeMemOpFp(uint32_t size, uint32_t opc, MemOp* op, uint8_t* size_log2) {
+    *op = (opc & 1) ? MemOp::kLoadFp : MemOp::kStoreFp;
+    if (opc & 2) {  // 128-bit Q register
+      *size_log2 = 4;
+      return size == 0;
+    }
+    *size_log2 = static_cast<uint8_t>(size);
+    return true;
+  }
+
   void DecodeLoadStore() {
-    if (Bit(26)) {  // V: SIMD&FP registers (M4)
-      return consumer_->Undefined();
+    if ((insn_ & 0xbfbf0000) == 0x0c000000 || (insn_ & 0xbfa00000) == 0x0c800000) {
+      return DecodeSimdMultipleStruct();
+    }
+    if ((insn_ & 0xbf9f0000) == 0x0d000000 || (insn_ & 0xbf800000) == 0x0d800000) {
+      return DecodeSimdSingleStruct();
+    }
+    if (Bit(26) && ((insn_ & 0x3f000000) == 0x08000000 || (insn_ & 0x3b200c00) == 0x38200000)) {
+      return consumer_->Undefined();  // no ordered/atomic forms with V=1
     }
     if ((insn_ & 0x3f000000) == 0x08000000) {
       return DecodeLoadStoreOrdered();
@@ -852,7 +892,126 @@ class Decoder {
     });
   }
 
+  // AdvSIMD load/store multiple structures: Q [30], L [22], Rm [20:16] (post-index),
+  // opcode [15:12], size [11:10].
+  void DecodeSimdMultipleStruct() {
+    uint8_t selem, rpt;
+    switch (Bits(15, 12)) {
+      case 0b0000:  // LD4/ST4
+        selem = 4, rpt = 1;
+        break;
+      case 0b0010:  // LD1/ST1, 4 registers
+        selem = 1, rpt = 4;
+        break;
+      case 0b0100:  // LD3/ST3
+        selem = 3, rpt = 1;
+        break;
+      case 0b0110:  // LD1/ST1, 3 registers
+        selem = 1, rpt = 3;
+        break;
+      case 0b0111:  // LD1/ST1, 1 register
+        selem = 1, rpt = 1;
+        break;
+      case 0b1000:  // LD2/ST2
+        selem = 2, rpt = 1;
+        break;
+      case 0b1010:  // LD1/ST1, 2 registers
+        selem = 1, rpt = 2;
+        break;
+      default:
+        return consumer_->Undefined();
+    }
+    uint32_t size = Bits(11, 10);
+    if (size == 3 && !Bit(30) && selem != 1) {
+      return consumer_->Undefined();
+    }
+    consumer_->SimdStruct(SimdStructArgs{
+        .load = Bit(22),
+        .single = false,
+        .replicate = false,
+        .q = Bit(30),
+        .size_log2 = static_cast<uint8_t>(size),
+        .selem = selem,
+        .rpt = rpt,
+        .index = 0,
+        .rt = Reg(0),
+        .rn = RegOrSP(5),
+        .post_index = Bit(23),
+        .rm = Reg(16),
+    });
+  }
+
+  // AdvSIMD load/store single structure: Q [30], L [22], R [21], Rm [20:16]
+  // (post-index), opcode [15:13], S [12], size [11:10].
+  void DecodeSimdSingleStruct() {
+    bool load = Bit(22);
+    uint32_t opcode = Bits(15, 13);
+    uint32_t size = Bits(11, 10);
+    uint32_t q = Bits(30, 30), s = Bits(12, 12);
+    auto selem = static_cast<uint8_t>((((opcode & 1) << 1) | Bits(21, 21)) + 1);
+    uint32_t index;
+    uint32_t scale = opcode >> 1;
+    bool replicate = false;
+    switch (scale) {
+      case 0:  // B
+        index = (q << 3) | (s << 2) | size;
+        break;
+      case 1:  // H
+        if (size & 1) {
+          return consumer_->Undefined();
+        }
+        index = (q << 2) | (s << 1) | (size >> 1);
+        break;
+      case 2:  // S (size 00) or D (size 01, S 0)
+        if (size & 2) {
+          return consumer_->Undefined();
+        }
+        if (size & 1) {
+          if (s) {
+            return consumer_->Undefined();
+          }
+          scale = 3;
+          index = q;
+        } else {
+          index = (q << 1) | s;
+        }
+        break;
+      default:  // LDnR: replicate
+        if (!load || s) {
+          return consumer_->Undefined();
+        }
+        replicate = true;
+        scale = size;
+        index = 0;
+        break;
+    }
+    consumer_->SimdStruct(SimdStructArgs{
+        .load = load,
+        .single = !replicate,
+        .replicate = replicate,
+        .q = q != 0,
+        .size_log2 = static_cast<uint8_t>(scale),
+        .selem = selem,
+        .rpt = 1,
+        .index = static_cast<uint8_t>(index),
+        .rt = Reg(0),
+        .rn = RegOrSP(5),
+        .post_index = Bit(23),
+        .rm = Reg(16),
+    });
+  }
+
   void DecodeLoadLiteral() {
+    if (Bit(26)) {  // LDR (literal, SIMD&FP): opc 00 = S, 01 = D, 10 = Q
+      uint32_t opc = Bits(31, 30);
+      if (opc == 0b11) {
+        return consumer_->Undefined();
+      }
+      return consumer_->LoadLiteral(LoadLiteralArgs{.op = MemOp::kLoadFp,
+                                                    .size_log2 = static_cast<uint8_t>(opc + 2),
+                                                    .rt = Reg(0),
+                                                    .offset = SBits(23, 5) * 4});
+    }
     MemOp op;
     uint8_t size_log2;
     switch (Bits(31, 30)) {
@@ -881,12 +1040,17 @@ class Decoder {
     bool load = Bit(22);
     uint32_t index = Bits(24, 23);
     bool sign_extend = false;
+    bool fp = Bit(26);
     uint8_t size_log2;
     switch (Bits(31, 30)) {
       case 0b00:
         size_log2 = 2;
         break;
       case 0b01:
+        if (fp) {  // D registers
+          size_log2 = 3;
+          break;
+        }
         // LDPSW; the store and no-allocate forms are STGP (MTE) / unallocated.
         if (!load || index == 0b00) {
           return consumer_->Undefined();
@@ -895,7 +1059,7 @@ class Decoder {
         sign_extend = true;
         break;
       case 0b10:
-        size_log2 = 3;
+        size_log2 = fp ? 4 : 3;
         break;
       default:
         return consumer_->Undefined();
@@ -905,6 +1069,7 @@ class Decoder {
     consumer_->LoadStorePair(LoadStorePairArgs{
         .load = load,
         .sign_extend = sign_extend,
+        .fp = fp,
         .size_log2 = size_log2,
         .rt = Reg(0),
         .rt2 = Reg(10),
@@ -919,8 +1084,14 @@ class Decoder {
     uint32_t size = Bits(31, 30);
     uint32_t form = Bits(11, 10);
     MemOp op;
-    // Only the unscaled form (PRFUM) has a prefetch variant.
-    if (!DecodeMemOp(size, Bits(23, 22), form == 0b00, &op)) {
+    uint8_t size_log2 = static_cast<uint8_t>(size);
+    if (Bit(26)) {
+      // No unprivileged forms for SIMD&FP registers.
+      if (form == 0b10 || !DecodeMemOpFp(size, Bits(23, 22), &op, &size_log2)) {
+        return consumer_->Undefined();
+      }
+    } else if (!DecodeMemOp(size, Bits(23, 22), form == 0b00, &op)) {
+      // Only the unscaled form (PRFUM) has a prefetch variant.
       return consumer_->Undefined();
     }
     static constexpr IndexMode kModes[] = {
@@ -928,7 +1099,7 @@ class Decoder {
     // Unprivileged (form 10) accesses behave like normal ones at EL0.
     consumer_->LoadStoreImm(LoadStoreImmArgs{
         .op = op,
-        .size_log2 = static_cast<uint8_t>(size),
+        .size_log2 = size_log2,
         .rt = Reg(0),
         .rn = RegOrSP(5),
         .mode = kModes[form],
@@ -940,33 +1111,39 @@ class Decoder {
     uint32_t size = Bits(31, 30);
     uint32_t option = Bits(15, 13);
     MemOp op;
-    if (!(option & 0b010) || !DecodeMemOp(size, Bits(23, 22), true, &op)) {
+    uint8_t size_log2 = static_cast<uint8_t>(size);
+    bool ok = Bit(26) ? DecodeMemOpFp(size, Bits(23, 22), &op, &size_log2)
+                      : DecodeMemOp(size, Bits(23, 22), true, &op);
+    if (!(option & 0b010) || !ok) {
       return consumer_->Undefined();
     }
     consumer_->LoadStoreReg(LoadStoreRegArgs{
         .op = op,
-        .size_log2 = static_cast<uint8_t>(size),
+        .size_log2 = size_log2,
         .rt = Reg(0),
         .rn = RegOrSP(5),
         .rm = Reg(16),
         .ext = static_cast<Extend>(option),
-        .shift = static_cast<uint8_t>(Bit(12) ? size : 0),
+        .shift = static_cast<uint8_t>(Bit(12) ? size_log2 : 0),
     });
   }
 
   void DecodeLoadStoreUnsignedImm() {
     uint32_t size = Bits(31, 30);
     MemOp op;
-    if (!DecodeMemOp(size, Bits(23, 22), true, &op)) {
+    uint8_t size_log2 = static_cast<uint8_t>(size);
+    bool ok = Bit(26) ? DecodeMemOpFp(size, Bits(23, 22), &op, &size_log2)
+                      : DecodeMemOp(size, Bits(23, 22), true, &op);
+    if (!ok) {
       return consumer_->Undefined();
     }
     consumer_->LoadStoreImm(LoadStoreImmArgs{
         .op = op,
-        .size_log2 = static_cast<uint8_t>(size),
+        .size_log2 = size_log2,
         .rt = Reg(0),
         .rn = RegOrSP(5),
         .mode = IndexMode::kOffset,
-        .offset = static_cast<int64_t>(uint64_t{Bits(21, 10)} << size),
+        .offset = static_cast<int64_t>(uint64_t{Bits(21, 10)} << size_log2),
     });
   }
 

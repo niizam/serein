@@ -50,7 +50,7 @@ target_link_libraries(bb_kernel_api_arm64 PUBLIC
   bp_libberberis_guest_state_arm64 bb_runtime_primitives_arm64 bp_libberberis_base)
 
 # ---- interpreter ----
-add_library(bb_interpreter_arm64 STATIC interpreter/interpreter.cc)
+add_library(bb_interpreter_arm64 STATIC interpreter/interpreter.cc interpreter/interpreter_simd.cc)
 target_include_directories(bb_interpreter_arm64 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/interpreter/include)
 target_link_libraries(bb_interpreter_arm64
   PUBLIC bp_libberberis_guest_state_arm64

@@ -34,6 +34,8 @@ using AnyArgs = std::variant<std::monostate,
                              LoadStoreImmArgs,
                              LoadStoreRegArgs,
                              LoadStorePairArgs,
+                             SimdStructArgs,
+                             SimdArgs,
                              OrderedArgs,
                              AtomicArgs,
                              LogicalShiftedArgs,
@@ -76,6 +78,8 @@ class Recorder {
   void LoadStoreReg(const LoadStoreRegArgs& a) { Record("LoadStoreReg", a); }
   void LoadStorePair(const LoadStorePairArgs& a) { Record("LoadStorePair", a); }
   void Ordered(const OrderedArgs& a) { Record("Ordered", a); }
+  void SimdStruct(const SimdStructArgs& a) { Record("SimdStruct", a); }
+  void Simd(const SimdArgs& a) { Record("Simd", a); }
   void Atomic(const AtomicArgs& a) { Record("Atomic", a); }
   void LogicalShifted(const LogicalShiftedArgs& a) { Record("LogicalShifted", a); }
   void AddSubShifted(const AddSubShiftedArgs& a) { Record("AddSubShifted", a); }
@@ -426,7 +430,6 @@ TEST(Arm64Decoder, LoadStoreSingle) {
 
   EXPECT_EQ(DecodeName(0xb8c00441), "Undefined");  // size=10 opc=11 post-index
   EXPECT_EQ(DecodeName(0xf8800c41), "Undefined");  // prfm pre-index form
-  EXPECT_EQ(DecodeName(0x3d400000), "Undefined");  // ldr b0, [x0] (SIMD&FP, M4)
 }
 
 TEST(Arm64Decoder, Exclusives) {
@@ -653,8 +656,153 @@ TEST(Arm64Decoder, DataProcessing) {
 
 TEST(Arm64Decoder, UndefinedClasses) {
   EXPECT_EQ(DecodeName(0x00000000), "Undefined");  // udf #0
-  EXPECT_EQ(DecodeName(0x1e204020), "Undefined");  // fmov s0, s1 (SIMD&FP, M4)
+  EXPECT_EQ(DecodeName(0x1e222820), "Undefined");  // fadd s0, s1, s2 (FP arithmetic, M4)
   EXPECT_EQ(DecodeName(0x04a03020), "Undefined");  // SVE
+}
+
+TEST(Arm64Decoder, FpSimdLoadStore) {
+  auto i = DecodeAs<LoadStoreImmArgs>(0x3d400000, "LoadStoreImm");  // ldr b0, [x0]
+  EXPECT_EQ(i.op, MemOp::kLoadFp);
+  EXPECT_EQ(i.size_log2, 0);
+  i = DecodeAs<LoadStoreImmArgs>(0x3dc00841, "LoadStoreImm");  // ldr q1, [x2, #32]
+  EXPECT_EQ(i.op, MemOp::kLoadFp);
+  EXPECT_EQ(i.size_log2, 4);
+  EXPECT_EQ(i.offset, 32);
+  i = DecodeAs<LoadStoreImmArgs>(0xfc1f8fe3, "LoadStoreImm");  // str d3, [sp, #-8]!
+  EXPECT_EQ(i.op, MemOp::kStoreFp);
+  EXPECT_EQ(i.size_log2, 3);
+  EXPECT_EQ(i.mode, IndexMode::kPreIndex);
+  EXPECT_EQ(i.offset, -8);
+  auto p = DecodeAs<LoadStorePairArgs>(0xacc214c4, "LoadStorePair");  // ldp q4, q5, [x6], #64
+  EXPECT_TRUE(p.fp);
+  EXPECT_TRUE(p.load);
+  EXPECT_EQ(p.size_log2, 4);
+  EXPECT_EQ(p.offset, 64);
+  p = DecodeAs<LoadStorePairArgs>(0x2d00a127, "LoadStorePair");  // stp s7, s8, [x9, #4]
+  EXPECT_TRUE(p.fp);
+  EXPECT_EQ(p.size_log2, 2);
+  EXPECT_EQ(p.offset, 4);
+  auto r = DecodeAs<LoadStoreRegArgs>(0x3cec796a, "LoadStoreReg");  // ldr q10, [x11, x12, lsl #4]
+  EXPECT_EQ(r.op, MemOp::kLoadFp);
+  EXPECT_EQ(r.size_log2, 4);
+  EXPECT_EQ(r.shift, 4);
+  auto l = DecodeAs<LoadLiteralArgs>(0x5c00008d, "LoadLiteral");  // ldr d13, .+16
+  EXPECT_EQ(l.op, MemOp::kLoadFp);
+  EXPECT_EQ(l.size_log2, 3);
+  EXPECT_EQ(l.offset, 16);
+
+  auto st = DecodeAs<SimdStructArgs>(0x4c407020, "SimdStruct");  // ld1 {v0.16b}, [x1]
+  EXPECT_TRUE(st.load);
+  EXPECT_FALSE(st.single);
+  EXPECT_TRUE(st.q);
+  EXPECT_EQ(st.selem, 1);
+  EXPECT_EQ(st.rpt, 1);
+  EXPECT_FALSE(st.post_index);
+  st = DecodeAs<SimdStructArgs>(0x4cdfa820, "SimdStruct");  // ld1 {v0.4s, v1.4s}, [x1], #32
+  EXPECT_EQ(st.rpt, 2);
+  EXPECT_EQ(st.size_log2, 2);
+  EXPECT_TRUE(st.post_index);
+  EXPECT_EQ(st.rm, kRegZR);
+  st = DecodeAs<SimdStructArgs>(0x4c830444, "SimdStruct");  // st4 {v4.8h-v7.8h}, [x2], x3
+  EXPECT_FALSE(st.load);
+  EXPECT_EQ(st.selem, 4);
+  EXPECT_EQ(st.size_log2, 1);
+  EXPECT_EQ(st.rt, 4);
+  EXPECT_EQ(st.rm, 3);
+  st = DecodeAs<SimdStructArgs>(0x4d409082, "SimdStruct");  // ld1 {v2.s}[3], [x4]
+  EXPECT_TRUE(st.single);
+  EXPECT_EQ(st.size_log2, 2);
+  EXPECT_EQ(st.index, 3);
+  st = DecodeAs<SimdStructArgs>(0x4d40eca1, "SimdStruct");  // ld3r {v1.2d-v3.2d}, [x5]
+  EXPECT_TRUE(st.replicate);
+  EXPECT_EQ(st.selem, 3);
+  EXPECT_EQ(st.size_log2, 3);
+}
+
+TEST(Arm64Decoder, Simd) {
+  struct {
+    uint32_t insn;
+    VecOp op;
+    bool q, scalar;
+    uint8_t size, imm, imm2;
+  } kCases[] = {
+      {0x4ea28420, VecOp::kAdd, true, false, 2, 0, 0},           // add v0.4s, v1.4s, v2.4s
+      {0x5ee28420, VecOp::kAdd, false, true, 3, 0, 0},           // add d0, d1, d2
+      {0x6e228c20, VecOp::kCmeq, true, false, 0, 0, 0},          // cmeq v0.16b, v1.16b, v2.16b
+      {0x6e623c20, VecOp::kCmhs, true, false, 1, 0, 0},          // cmhs v0.8h, ...
+      {0x6e22a420, VecOp::kUmaxp, true, false, 0, 0, 0},         // umaxp v0.16b, ...
+      {0x6ea21c20, VecOp::kBit, true, false, 0, 0, 0},           // bit v0.16b, ...
+      {0x7e220c20, VecOp::kUqadd, false, true, 0, 0, 0},         // uqadd b0, b1, b2
+      {0x4e209820, VecOp::kCmeq0, true, false, 0, 0, 0},         // cmeq v0.16b, v1.16b, #0
+      {0x0e205820, VecOp::kCnt, false, false, 0, 0, 0},          // cnt v0.8b, v1.8b
+      {0x4e212820, VecOp::kXtn, true, false, 0, 0, 0},           // xtn2 v0.16b, v1.8h
+      {0x4ea00820, VecOp::kRev64, true, false, 2, 0, 0},         // rev64 v0.4s, v1.4s
+      {0x4f435420, VecOp::kShl, true, false, 3, 3, 0},           // shl v0.2d, v1.2d, #3
+      {0x7f400420, VecOp::kUshr, true, true, 3, 64, 0},          // ushr d0, d1, #64
+      {0x0f0c8420, VecOp::kShrn, false, false, 0, 4, 0},         // shrn v0.8b, v1.8h, #4
+      {0x4f10a420, VecOp::kSshll, true, false, 1, 0, 0},         // sxtl2 v0.4s, v1.8h
+      {0x6ea21020, VecOp::kUaddw, true, false, 2, 0, 0},         // uaddw2 v0.2d, v1.2d, v2.4s
+      {0x0e624020, VecOp::kAddhn, false, false, 1, 0, 0},        // addhn v0.4h, v1.4s, v2.4s
+      {0x2ea2c020, VecOp::kUmull, false, false, 2, 0, 0},        // umull v0.2d, v1.2s, v2.2s
+      {0x4e31b820, VecOp::kAddv, true, false, 0, 0, 0},          // addv b0, v1.16b
+      {0x6eb1a820, VecOp::kUminv, true, false, 2, 0, 0},         // uminv s0, v1.4s
+      {0x4e020c20, VecOp::kDupGeneral, true, false, 1, 0, 0},    // dup v0.8h, w1
+      {0x4e1c0420, VecOp::kDupElement, true, false, 2, 3, 0},    // dup v0.4s, v1.s[3]
+      {0x5e1f0420, VecOp::kDupElement, true, true, 0, 15, 0},    // mov b0, v1.b[15]
+      {0x4e0c1c40, VecOp::kInsGeneral, true, false, 2, 1, 0},    // mov v0.s[1], w2
+      {0x6e1e2420, VecOp::kInsElement, true, false, 1, 7, 2},    // mov v0.h[7], v1.h[2]
+      {0x0e0e3c20, VecOp::kUmov, false, false, 1, 3, 0},         // umov w0, v1.h[3]
+      {0x4e183c20, VecOp::kUmov, true, false, 3, 1, 0},          // mov x0, v1.d[1]
+      {0x4e0c2c20, VecOp::kSmov, true, false, 2, 1, 0},          // smov x0, v1.s[1]
+      {0x4e823820, VecOp::kZip1, true, false, 2, 0, 0},          // zip1 v0.4s, ...
+      {0x0e025820, VecOp::kUzp2, false, false, 0, 0, 0},         // uzp2 v0.8b, ...
+      {0x4ec22820, VecOp::kTrn1, true, false, 3, 0, 0},          // trn1 v0.2d, ...
+      {0x6e023820, VecOp::kExt, true, false, 0, 7, 0},           // ext v0.16b, ..., #7
+      {0x4e032020, VecOp::kTbl, true, false, 0, 2, 0},           // tbl v0.16b, {v1, v2}, v3
+      {0x0e021020, VecOp::kTbx, false, false, 0, 1, 0},          // tbx v0.8b, {v1}, v2
+      {0x5ef1b820, VecOp::kAddp, true, true, 3, 0, 0},           // addp d0, v1.2d
+      {0x1e204020, VecOp::kFmovReg, false, true, 2, 0, 0},       // fmov s0, s1
+      {0x9e660041, VecOp::kFmovToGeneral, false, true, 3, 0, 0}, // fmov x1, d2
+      {0x9eaf0083, VecOp::kFmovFromGeneral, false, true, 3, 1, 0},  // fmov v3.d[1], x4
+      {0x1e2600c5, VecOp::kFmovToGeneral, false, true, 2, 0, 0},    // fmov w5, s6
+      {0x1e60c020, VecOp::kFabs, false, true, 3, 0, 0},             // fabs d0, d1
+      {0x1e221c20, VecOp::kFcsel, false, true, 2, 1, 0},            // fcsel s0, s1, s2, ne
+  };
+  for (auto t : kCases) {
+    auto a = DecodeAs<SimdArgs>(t.insn, "Simd");
+    EXPECT_EQ(a.op, t.op) << std::hex << t.insn;
+    EXPECT_EQ(a.size, t.size) << std::hex << t.insn;
+    EXPECT_EQ(a.imm, t.imm) << std::hex << t.insn;
+    EXPECT_EQ(a.imm2, t.imm2) << std::hex << t.insn;
+    EXPECT_EQ(a.scalar, t.scalar) << std::hex << t.insn;
+    if (!t.scalar) {
+      EXPECT_EQ(a.q, t.q) << std::hex << t.insn;
+    }
+  }
+
+  struct {
+    uint32_t insn;
+    VecOp op;
+    uint64_t imm64;
+  } kImms[] = {
+      {0x4f02e420, VecOp::kMovi, 0x4141414141414141},     // movi v0.16b, #0x41
+      {0x6f05e541, VecOp::kMovi, 0xff00ff00ff00ff00},     // movi v1.2d, #0xff00ff00ff00ff00
+      {0x6f002642, VecOp::kMovi, 0xffffedffffffedff},     // mvni v2.4s, #0x12, lsl #8
+      {0x4f00b4e3, VecOp::kOrrImm, 0x0700070007000700},   // orr v3.8h, #0x7, lsl #8
+      {0x2f0717e4, VecOp::kBicImm, 0x000000ff000000ff},   // bic v4.2s, #0xff
+      {0x4f04f405, VecOp::kMovi, 0xc0000000c0000000},     // fmov v5.4s, #-2.0
+      {0x1e6f1007, VecOp::kFmovImm, 0x3ff8000000000000},  // fmov d7, #1.5
+  };
+  for (auto t : kImms) {
+    auto a = DecodeAs<SimdArgs>(t.insn, "Simd");
+    EXPECT_EQ(a.op, t.op) << std::hex << t.insn;
+    EXPECT_EQ(a.imm64, t.imm64) << std::hex << t.insn;
+  }
+
+  EXPECT_EQ(DecodeName(0x0ee28420), "Undefined");  // add v0.1d (size 3 with Q=0)
+  EXPECT_EQ(DecodeName(0x4ef1b820), "Undefined");  // addv with 64-bit lanes (reserved)
+  EXPECT_EQ(DecodeAs<SimdArgs>(0x4ee0b820, "Simd").op, VecOp::kAbs);  // abs v0.2d, v1.2d
+  EXPECT_EQ(DecodeName(0x4e284820), "Undefined");  // aese v0.16b, v1.16b (crypto, M4)
 }
 
 // The decoded bitmask immediate must match the definition for every valid

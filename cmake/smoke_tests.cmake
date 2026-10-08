@@ -20,6 +20,19 @@ function(bb_guest_program_src name cc src)
   add_custom_target(guest_${name} ALL DEPENDS ${out})
 endfunction()
 
+# bb_guest_program_libc(<name> <compiler> <source>): static program linked with
+# the cross toolchain's libc (glibc).
+function(bb_guest_program_libc name cc src)
+  set(out ${CMAKE_BINARY_DIR}/guest/${name})
+  add_custom_command(OUTPUT ${out}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/guest
+    COMMAND ${cc} -O2 -static ${src} -o ${out}
+    DEPENDS ${src}
+    COMMENT "guest program ${name}"
+    VERBATIM)
+  add_custom_target(guest_${name} ALL DEPENDS ${out})
+endfunction()
+
 # bb_guest_program(<name> <compiler> <extra flags...>): the nolibc hello.
 function(bb_guest_program name cc)
   bb_guest_program_src(${name} ${cc} ${_smoke_src} ${ARGN})
@@ -43,6 +56,12 @@ endif()
 if(BB_AARCH64_CC)
   bb_guest_program(hello_nolibc_arm64 ${BB_AARCH64_CC})
   bb_smoke_test(smoke_arm64_hello bb_program_runner_arm64 hello_nolibc_arm64)
+
+  # Static glibc program: the M2 exit criterion.
+  bb_guest_program_libc(hello_glibc_arm64 ${BB_AARCH64_CC} ${CMAKE_SOURCE_DIR}/tests/smoke/hello_glibc.c)
+  add_test(NAME smoke_arm64_glibc_hello
+    COMMAND sh -c "out=$(\"$0\" \"$1\" a b); rc=$?; echo \"$out\"; [ $rc -eq 42 ] && [ \"$out\" = 'hello from glibc, argc=3, glibc|3|beef|-1234567890123, len=27' ]"
+            $<TARGET_FILE:bb_program_runner_arm64> ${CMAKE_BINARY_DIR}/guest/hello_glibc_arm64)
 
   # Differential instruction test: the runner's output must equal the golden
   # output, which was produced by qemu-aarch64 (see the source's header).
