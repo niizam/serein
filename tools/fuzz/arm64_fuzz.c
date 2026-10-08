@@ -518,14 +518,19 @@ static void handler(int signo, void* info_, void* uc_) {
   fp->fpsr = 0;
 }
 
-static u8 g_altstack[1 << 16] __attribute__((aligned(16)));
+// The alternate signal stack is mapped far from everything else: a block can
+// leave SP pointing anywhere, and if that is inside the alternate stack the
+// kernel (and qemu) push the frame below it, over whatever lies there. Our
+// runner doesn't write a frame to guest memory at all.
+#define ALTSTACK_ADDR 0x5c0000000000UL
+#define ALTSTACK_SIZE (1UL << 16)
 
 static void install_handlers(void) {
   struct {
     u64 sp;
     int flags, pad;
     u64 size;
-  } ss = {(u64)g_altstack, 0, 0, sizeof(g_altstack)};
+  } ss = {ALTSTACK_ADDR, 0, 0, ALTSTACK_SIZE};
   if (sys6(NR_sigaltstack, (long)&ss, 0, 0, 0, 0, 0) != 0) {
     die("sigaltstack");
   }
@@ -817,6 +822,7 @@ __attribute__((noreturn, used)) void c_start(long* sp) {
   }
   sync_code(CODE_ADDR, CODE_ADDR + (tmpl_end - tmpl_start));
   const u64 epilogue = CODE_ADDR + (tmpl_epilogue - tmpl_start);
+  map_fixed(ALTSTACK_ADDR, ALTSTACK_SIZE, PROT_READ | PROT_WRITE);
   install_handlers();
 
   // Scratch page contents: fixed pattern, restored after each iteration.
