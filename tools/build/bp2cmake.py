@@ -40,6 +40,18 @@ _TOKEN = re.compile(r'''
 ''', re.S | re.X)
 
 
+
+_GUEST_ARCH_DEFINE = "NATIVE_BRIDGE_GUEST_ARCH_"
+
+
+def _exports_define(module_name, define):
+    """Whether a module's -D cflag is propagated to its dependents."""
+    if not define.startswith(_GUEST_ARCH_DEFINE):
+        return True
+    arch = define[len(_GUEST_ARCH_DEFINE):].split("=")[0].lower()
+    tokens = module_name.replace("-", "_").split("_")
+    return arch in tokens
+
 def tokenize(text, path):
     pos = 0
     out = []
@@ -407,7 +419,12 @@ class Emitter:
                 o.append(")")
             # Soong's -D cflags are needed by dependents' headers too (guest arch
             # selection), so mirror them as compile definitions on dependents.
+            # Exception: a guest-arch define (NATIVE_BRIDGE_GUEST_ARCH_<ARCH>) is
+            # exported only by modules specific to that guest. Guest-agnostic
+            # modules such as libberberis_base get it from the build-wide
+            # defaults; exporting it would leak riscv64 into ARM64 targets.
             defs = [f[2:] for f in p.get("cflags", []) if f.startswith("-D")]
+            defs = [d for d in defs if _exports_define(m.name, d)]
             if defs:
                 o.append(f"target_compile_definitions({t} PUBLIC {' '.join(cm(d) for d in defs)})")
             if p.get("ldflags"):

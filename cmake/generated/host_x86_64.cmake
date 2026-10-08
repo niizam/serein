@@ -54,7 +54,7 @@ target_compile_options(bp_libberberis_base PRIVATE
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DBERBERIS_GUEST_LP64=1>"
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DNATIVE_BRIDGE_GUEST_ARCH_RISCV64>"
 )
-target_compile_definitions(bp_libberberis_base PUBLIC "BERBERIS_GUEST_LP64=1" "NATIVE_BRIDGE_GUEST_ARCH_RISCV64")
+target_compile_definitions(bp_libberberis_base PUBLIC "BERBERIS_GUEST_LP64=1")
 # cc_library_headers libberberis_base_headers  (third_party/berberis/base)
 add_library(bp_libberberis_base_headers INTERFACE
 )
@@ -90,7 +90,7 @@ target_compile_options(bp_libberberis_program_runner PRIVATE
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DBERBERIS_GUEST_LP64=1>"
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DNATIVE_BRIDGE_GUEST_ARCH_RISCV64>"
 )
-target_compile_definitions(bp_libberberis_program_runner PUBLIC "BERBERIS_GUEST_LP64=1" "NATIVE_BRIDGE_GUEST_ARCH_RISCV64")
+target_compile_definitions(bp_libberberis_program_runner PUBLIC "BERBERIS_GUEST_LP64=1")
 # cc_library_headers libberberis_guest_loader_headers  (third_party/berberis/guest_loader)
 add_library(bp_libberberis_guest_loader_headers INTERFACE
 )
@@ -167,7 +167,7 @@ target_compile_options(bp_libberberis_assembler PRIVATE
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DBERBERIS_GUEST_LP64=1>"
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DNATIVE_BRIDGE_GUEST_ARCH_RISCV64>"
 )
-target_compile_definitions(bp_libberberis_assembler PUBLIC "BERBERIS_GUEST_LP64=1" "NATIVE_BRIDGE_GUEST_ARCH_RISCV64")
+target_compile_definitions(bp_libberberis_assembler PUBLIC "BERBERIS_GUEST_LP64=1")
 # cc_library_headers libberberis_assembler_headers  (third_party/berberis/assembler)
 add_library(bp_libberberis_assembler_headers INTERFACE
 )
@@ -334,7 +334,7 @@ target_compile_options(bp_libberberis_instrument PRIVATE
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DBERBERIS_GUEST_LP64=1>"
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DNATIVE_BRIDGE_GUEST_ARCH_RISCV64>"
 )
-target_compile_definitions(bp_libberberis_instrument PUBLIC "BERBERIS_GUEST_LP64=1" "NATIVE_BRIDGE_GUEST_ARCH_RISCV64")
+target_compile_definitions(bp_libberberis_instrument PUBLIC "BERBERIS_GUEST_LP64=1")
 # cc_library_headers libberberis_instrument_headers  (third_party/berberis/instrument)
 add_library(bp_libberberis_instrument_headers INTERFACE
 )
@@ -644,7 +644,7 @@ target_compile_options(bp_libberberis_kernel_api_common PRIVATE
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DNATIVE_BRIDGE_GUEST_ARCH_RISCV64>"
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DBERBERIS_GUEST_LP64=1>"
 )
-target_compile_definitions(bp_libberberis_kernel_api_common PUBLIC "BERBERIS_GUEST_LP64=1" "NATIVE_BRIDGE_GUEST_ARCH_RISCV64" "BERBERIS_GUEST_LP64=1")
+target_compile_definitions(bp_libberberis_kernel_api_common PUBLIC "BERBERIS_GUEST_LP64=1" "BERBERIS_GUEST_LP64=1")
 target_link_libraries(bp_libberberis_kernel_api_common PUBLIC
   bp_libberberis_base_headers
   bp_libberberis_kernel_api_headers
@@ -692,7 +692,7 @@ target_compile_options(bp_libberberis_runtime_primitives PRIVATE
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DBERBERIS_GUEST_LP64=1>"
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DNATIVE_BRIDGE_GUEST_ARCH_RISCV64>"
 )
-target_compile_definitions(bp_libberberis_runtime_primitives PUBLIC "BERBERIS_GUEST_LP64=1" "NATIVE_BRIDGE_GUEST_ARCH_RISCV64")
+target_compile_definitions(bp_libberberis_runtime_primitives PUBLIC "BERBERIS_GUEST_LP64=1")
 # cc_library_headers libberberis_code_gen_lib_headers  (third_party/berberis/code_gen_lib)
 add_library(bp_libberberis_code_gen_lib_headers INTERFACE
 )
@@ -759,7 +759,7 @@ target_compile_options(bp_libberberis_tinyloader PRIVATE
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DBERBERIS_GUEST_LP64=1>"
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DNATIVE_BRIDGE_GUEST_ARCH_RISCV64>"
 )
-target_compile_definitions(bp_libberberis_tinyloader PUBLIC "BERBERIS_GUEST_LP64=1" "NATIVE_BRIDGE_GUEST_ARCH_RISCV64")
+target_compile_definitions(bp_libberberis_tinyloader PUBLIC "BERBERIS_GUEST_LP64=1")
 target_link_libraries(bp_libberberis_tinyloader PUBLIC
   bp_libberberis_tinyloader_headers
   bp_libberberis_base_headers
@@ -1226,7 +1226,7 @@ target_compile_options(bp_libberberis_proxy_loader PRIVATE
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DBERBERIS_GUEST_LP64=1>"
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DNATIVE_BRIDGE_GUEST_ARCH_RISCV64>"
 )
-target_compile_definitions(bp_libberberis_proxy_loader PUBLIC "BERBERIS_GUEST_LP64=1" "NATIVE_BRIDGE_GUEST_ARCH_RISCV64")
+target_compile_definitions(bp_libberberis_proxy_loader PUBLIC "BERBERIS_GUEST_LP64=1")
 # cc_library_headers libberberis_proxy_loader_headers  (third_party/berberis/proxy_loader)
 add_library(bp_libberberis_proxy_loader_headers INTERFACE
 )
@@ -1472,7 +1472,7 @@ target_compile_options(bp_libberberis_runtime PRIVATE
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DBERBERIS_GUEST_LP64=1>"
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DNATIVE_BRIDGE_GUEST_ARCH_RISCV64>"
 )
-target_compile_definitions(bp_libberberis_runtime PUBLIC "BERBERIS_GUEST_LP64=1" "NATIVE_BRIDGE_GUEST_ARCH_RISCV64")
+target_compile_definitions(bp_libberberis_runtime PUBLIC "BERBERIS_GUEST_LP64=1")
 target_link_libraries(bp_libberberis_runtime PUBLIC
   bp_libberberis_base_headers
   bp_libberberis_guest_state_headers
@@ -1551,7 +1551,7 @@ target_compile_options(bp_berberis_host_tests PRIVATE
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DBERBERIS_GUEST_LP64=1>"
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DNATIVE_BRIDGE_GUEST_ARCH_RISCV64>"
 )
-target_compile_definitions(bp_berberis_host_tests PUBLIC "BERBERIS_GUEST_LP64=1" "NATIVE_BRIDGE_GUEST_ARCH_RISCV64")
+target_compile_definitions(bp_berberis_host_tests PUBLIC "BERBERIS_GUEST_LP64=1")
 # cc_test_library libberberis_assembler_unit_tests  (third_party/berberis/assembler)
 # cc_genrule libberberis_assembler_test_gen_sources  (third_party/berberis/assembler)
 file(MAKE_DIRECTORY "${BB_GEN}/libberberis_assembler_test_gen_sources")
@@ -1587,7 +1587,7 @@ target_compile_options(bp_libberberis_assembler_unit_tests PRIVATE
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DBERBERIS_GUEST_LP64=1>"
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DNATIVE_BRIDGE_GUEST_ARCH_RISCV64>"
 )
-target_compile_definitions(bp_libberberis_assembler_unit_tests PUBLIC "BERBERIS_GUEST_LP64=1" "NATIVE_BRIDGE_GUEST_ARCH_RISCV64")
+target_compile_definitions(bp_libberberis_assembler_unit_tests PUBLIC "BERBERIS_GUEST_LP64=1")
 # cc_library_headers berberis_test_utils_headers  (third_party/berberis/test_utils)
 add_library(bp_berberis_test_utils_headers INTERFACE
 )
@@ -1638,7 +1638,7 @@ target_compile_options(bp_libberberis_base_unit_tests PRIVATE
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DBERBERIS_GUEST_LP64=1>"
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DNATIVE_BRIDGE_GUEST_ARCH_RISCV64>"
 )
-target_compile_definitions(bp_libberberis_base_unit_tests PUBLIC "BERBERIS_GUEST_LP64=1" "NATIVE_BRIDGE_GUEST_ARCH_RISCV64")
+target_compile_definitions(bp_libberberis_base_unit_tests PUBLIC "BERBERIS_GUEST_LP64=1")
 target_link_libraries(bp_libberberis_base_unit_tests PUBLIC
   bp_libberberis_base_headers
 )
@@ -1675,7 +1675,7 @@ target_compile_options(bp_libberberis_calling_conventions_unit_tests PRIVATE
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DBERBERIS_GUEST_LP64=1>"
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DNATIVE_BRIDGE_GUEST_ARCH_RISCV64>"
 )
-target_compile_definitions(bp_libberberis_calling_conventions_unit_tests PUBLIC "BERBERIS_GUEST_LP64=1" "NATIVE_BRIDGE_GUEST_ARCH_RISCV64")
+target_compile_definitions(bp_libberberis_calling_conventions_unit_tests PUBLIC "BERBERIS_GUEST_LP64=1")
 target_link_libraries(bp_libberberis_calling_conventions_unit_tests PUBLIC
   bp_libberberis_calling_conventions_headers
 )
@@ -1707,7 +1707,7 @@ target_compile_options(bp_libberberis_intrinsics_unit_tests PRIVATE
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DNATIVE_BRIDGE_GUEST_ARCH_RISCV64>"
   "$<$<COMPILE_LANGUAGE:C,CXX>:-mssse3>"
 )
-target_compile_definitions(bp_libberberis_intrinsics_unit_tests PUBLIC "BERBERIS_GUEST_LP64=1" "NATIVE_BRIDGE_GUEST_ARCH_RISCV64")
+target_compile_definitions(bp_libberberis_intrinsics_unit_tests PUBLIC "BERBERIS_GUEST_LP64=1")
 target_link_libraries(bp_libberberis_intrinsics_unit_tests PUBLIC
   bp_libberberis_base
   bp_libberberis_intrinsics
@@ -1733,7 +1733,7 @@ target_compile_options(bp_libberberis_tinyloader_unit_tests PRIVATE
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DBERBERIS_GUEST_LP64=1>"
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DNATIVE_BRIDGE_GUEST_ARCH_RISCV64>"
 )
-target_compile_definitions(bp_libberberis_tinyloader_unit_tests PUBLIC "BERBERIS_GUEST_LP64=1" "NATIVE_BRIDGE_GUEST_ARCH_RISCV64")
+target_compile_definitions(bp_libberberis_tinyloader_unit_tests PUBLIC "BERBERIS_GUEST_LP64=1")
 target_link_libraries(bp_libberberis_tinyloader_unit_tests PUBLIC
   bp_libberberis_tinyloader_headers
   bb_libbase
@@ -1764,7 +1764,7 @@ target_compile_options(bp_libberberis_runtime_primitives_unit_tests PRIVATE
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DBERBERIS_GUEST_LP64=1>"
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DNATIVE_BRIDGE_GUEST_ARCH_RISCV64>"
 )
-target_compile_definitions(bp_libberberis_runtime_primitives_unit_tests PUBLIC "BERBERIS_GUEST_LP64=1" "NATIVE_BRIDGE_GUEST_ARCH_RISCV64")
+target_compile_definitions(bp_libberberis_runtime_primitives_unit_tests PUBLIC "BERBERIS_GUEST_LP64=1")
 target_link_libraries(bp_libberberis_runtime_primitives_unit_tests PUBLIC
   bp_berberis_test_utils_headers
   bp_libberberis_guest_state_riscv64_headers
@@ -1792,7 +1792,7 @@ target_compile_options(bp_libberberis_tests_main PRIVATE
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DBERBERIS_GUEST_LP64=1>"
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DNATIVE_BRIDGE_GUEST_ARCH_RISCV64>"
 )
-target_compile_definitions(bp_libberberis_tests_main PUBLIC "BERBERIS_GUEST_LP64=1" "NATIVE_BRIDGE_GUEST_ARCH_RISCV64")
+target_compile_definitions(bp_libberberis_tests_main PUBLIC "BERBERIS_GUEST_LP64=1")
 target_link_libraries(bp_libberberis_tests_main PUBLIC
   bp_berberis_test_utils_headers
   bp_libberberis_runtime_headers
@@ -1934,7 +1934,7 @@ target_compile_options(bp_libberberis_guest_os_primitives_unit_tests PRIVATE
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DBERBERIS_GUEST_LP64=1>"
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DNATIVE_BRIDGE_GUEST_ARCH_RISCV64>"
 )
-target_compile_definitions(bp_libberberis_guest_os_primitives_unit_tests PUBLIC "BERBERIS_GUEST_LP64=1" "NATIVE_BRIDGE_GUEST_ARCH_RISCV64")
+target_compile_definitions(bp_libberberis_guest_os_primitives_unit_tests PUBLIC "BERBERIS_GUEST_LP64=1")
 target_link_libraries(bp_libberberis_guest_os_primitives_unit_tests PUBLIC
   bp_libberberis_base_headers
   bp_libberberis_guest_os_primitives_headers
@@ -2308,7 +2308,7 @@ target_compile_options(bp_libberberis_cpu_state_arm64_unit_test PRIVATE
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DBERBERIS_GUEST_LP64=1>"
   "$<$<COMPILE_LANGUAGE:C,CXX>:-DNATIVE_BRIDGE_GUEST_ARCH_RISCV64>"
 )
-target_compile_definitions(bp_libberberis_cpu_state_arm64_unit_test PUBLIC "BERBERIS_GUEST_LP64=1" "NATIVE_BRIDGE_GUEST_ARCH_RISCV64" "BERBERIS_GUEST_LP64=1" "NATIVE_BRIDGE_GUEST_ARCH_RISCV64")
+target_compile_definitions(bp_libberberis_cpu_state_arm64_unit_test PUBLIC "BERBERIS_GUEST_LP64=1" "BERBERIS_GUEST_LP64=1")
 target_link_libraries(bp_libberberis_cpu_state_arm64_unit_test PUBLIC
   bp_libberberis_base_headers
   bp_libnative_bridge_support_accessor_headers
