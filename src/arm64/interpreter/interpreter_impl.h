@@ -924,9 +924,11 @@ class Interpreter {
     }
   }
 
-  // Exclusive monitor: upstream MemoryRegionReservation (16-byte granule, so
-  // it also covers 64-bit pairs). A store-exclusive succeeds if the granule
-  // still holds the value seen by the load-exclusive.
+  // Exclusive monitor. Single registers (docs/jit.md, "Exclusives"): the
+  // load records its address and value in CPUState; the store succeeds if
+  // the address matches and memory still holds that value (one host CAS).
+  // The translator's templates do the same. Pairs: upstream
+  // MemoryRegionReservation (16-byte granule).
   void LoadExclusive(const OrderedArgs& args, uint64_t addr) {
     if (!CheckAtomicAccess(addr, (1u << args.size_log2) * (args.pair ? 2 : 1), false)) {
       return;
@@ -934,8 +936,11 @@ class Interpreter {
     auto order = args.acquire ? std::memory_order_acquire : std::memory_order_relaxed;
     if (!args.pair) {
       uint64_t value = WithSize(args.size_log2, [&](auto t) -> uint64_t {
-        return MemoryRegionReservation::Load<decltype(t)>(&cpu_, addr, order);
+        return __atomic_load_n(ToHostAddr<decltype(t)>(addr),
+                               args.acquire ? __ATOMIC_ACQUIRE : __ATOMIC_RELAXED);
       });
+      cpu_.reservation_address = addr;
+      cpu_.reservation_value = value;
       SetReg(true, args.rt, value);
     } else if (args.size_log2 == 2) {
       uint64_t value = MemoryRegionReservation::Load<uint64_t>(&cpu_, addr, order);
@@ -957,9 +962,18 @@ class Interpreter {
     uint64_t second = GetReg(true, args.rt2);
     uint32_t status;
     if (!args.pair) {
+      GuestAddr reserved = cpu_.reservation_address;
+      cpu_.reservation_address = kNullGuestAddr;
       status = static_cast<uint32_t>(WithSize(args.size_log2, [&](auto t) -> uint64_t {
         using T = decltype(t);
-        return MemoryRegionReservation::Store<T>(&cpu_, addr, static_cast<T>(first), order);
+        if (reserved != addr) {
+          return 1;
+        }
+        T expected = static_cast<T>(cpu_.reservation_value);
+        return __atomic_compare_exchange_n(ToHostAddr<T>(addr), &expected, static_cast<T>(first),
+                                           false, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED)
+                   ? 0
+                   : 1;
       }));
     } else if (args.size_log2 == 2) {
       uint64_t value = static_cast<uint32_t>(first) | (second << 32);

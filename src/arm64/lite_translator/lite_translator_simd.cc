@@ -258,9 +258,11 @@ bool LiteTranslator::TrySimdFpArith(const SimdArgs& args) {
       LOG_ALWAYS_FATAL("not an FP arithmetic op");
   }
 
+  // Fused ops: with a zero multiplicand the result is exactly the addend.
   TinyResult tiny = args.op == VecOp::kFadd || args.op == VecOp::kFsub ? TinyResult::kExact
-                    : args.op == VecOp::kFmul ? TinyResult::kExactIfOperandZero
-                                              : TinyResult::kSlow;
+                    : args.op == VecOp::kFmul || IsFused(args.op)
+                        ? TinyResult::kExactIfOperandZero
+                        : TinyResult::kSlow;
   EmitFpResultCheck(as_.xmm0, args.size, lanes, tiny, slow);
   SimdArgs store_args = args;
   store_args.scalar = scalar;
@@ -334,11 +336,19 @@ bool LiteTranslator::TrySimdCopy(const SimdArgs& args) {
       return true;
     }
     case VecOp::kDupGeneral:
-      if (args.size < 2) {
-        return false;
-      }
       LoadReg(as_.rcx, args.rn, true);
-      if (args.size == 2) {
+      if (args.size == 0) {
+        if (!host_platform::kHasSSSE3) {
+          return false;
+        }
+        as_.Movd(as_.xmm0, as_.rcx);
+        as_.Pxor(as_.xmm1, as_.xmm1);
+        as_.Pshufb(as_.xmm0, as_.xmm1);  // byte 0 everywhere
+      } else if (args.size == 1) {
+        as_.Movd(as_.xmm0, as_.rcx);
+        as_.Pshuflw(as_.xmm0, as_.xmm0, int8_t{0});
+        as_.Punpcklqdq(as_.xmm0, as_.xmm0);
+      } else if (args.size == 2) {
         as_.Movd(as_.xmm0, as_.rcx);
         as_.Pshufd(as_.xmm0, as_.xmm0, int8_t{0});
       } else {
@@ -505,7 +515,7 @@ bool LiteTranslator::TrySimdTemplate(const SimdArgs& args) {
     }
     default:
       return TrySimdCopy(args) || TrySimdPermute(args) || TrySimdIntLane(args) ||
-             TrySimdWiden(args);
+             TrySimdWiden(args) || TrySimdFpMisc(args);
   }
 }
 

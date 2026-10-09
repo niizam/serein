@@ -1,9 +1,9 @@
 // Templates for load-acquire/store-release, compare-and-swap, LSE atomics
-// and DC ZVA (docs/jit.md). Semantics as in the interpreter
-// (interpreter_impl.h: Ordered, Atomic, CacheMaintenance): sequentially
-// consistent host atomics, alignment faults raised by the interpreter, and
-// memory faults before any effect. Exclusives (LDXR/STXR) and pairs still
-// call the interpreter.
+// single-register exclusives and DC ZVA (docs/jit.md). Semantics as in the
+// interpreter (interpreter_impl.h: Ordered, Atomic, CacheMaintenance):
+// sequentially consistent host atomics, the same value-based exclusive
+// monitor, alignment faults raised by the interpreter, and memory faults
+// before any effect. Pairs (CASP, LDXP/STXP) still call the interpreter.
 
 #include <cstddef>
 #include <cstdint>
@@ -22,6 +22,13 @@ using Register = LiteTranslator::Register;
 
 // DCZID_EL0.BS = 4 (interpreter_impl.h kDcZvaBlockSize).
 constexpr int32_t kDcZvaBlockSize = 64;
+
+constexpr int32_t kReservationAddress = offsetof(ThreadState, cpu.reservation_address);
+constexpr int32_t kReservationValue = offsetof(ThreadState, cpu.reservation_value);
+
+Operand State(int32_t offset) {
+  return {.base = Assembler::rbp, .disp = offset};
+}
 
 }  // namespace
 
@@ -53,8 +60,7 @@ void LiteTranslator::ZeroExtendRax(uint8_t size_log2) {
 }
 
 void LiteTranslator::Ordered(const OrderedArgs& args) {
-  if (args.pair || args.op == OrderedOp::kLoadExclusive ||
-      args.op == OrderedOp::kStoreExclusive) {
+  if (args.pair) {
     return CallInterpreter(args);
   }
   const uint8_t size_log2 = args.size_log2;
@@ -124,8 +130,81 @@ void LiteTranslator::Ordered(const OrderedArgs& args) {
       StoreReg(args.rs, as_.rax, true);
       return;
     case OrderedOp::kLoadExclusive:
-    case OrderedOp::kStoreExclusive:
-      break;
+      // Record the address and the value seen (acquire or not: x86 loads
+      // are acquire loads).
+      RecoveryPoint();
+      switch (size_log2) {
+        case 0:
+          as_.Movzxbl(as_.rax, mem);
+          break;
+        case 1:
+          as_.Movzxwl(as_.rax, mem);
+          break;
+        case 2:
+          as_.Movl(as_.rax, mem);
+          break;
+        default:
+          as_.Movq(as_.rax, mem);
+          break;
+      }
+      as_.Movq(State(kReservationAddress), as_.rdx);
+      as_.Movq(State(kReservationValue), as_.rax);
+      as_.Movq(State(kReservationValue + 8), 0);
+      StoreReg(args.rt, as_.rax, true);
+      return;
+    case OrderedOp::kStoreExclusive: {
+      // Succeeds iff the reservation is for this address and memory still
+      // holds the value seen: LOCK CMPXCHG. The reservation is cleared
+      // either way. A failing store still faults on an unwritable address,
+      // as in the interpreter (which probes first): LOCK XADD of 0 there.
+      Assembler::Label* mismatch = as_.MakeLabel();
+      Assembler::Label* done = as_.MakeLabel();
+      LoadReg(as_.rcx, args.rt, true);
+      as_.Movq(as_.rax, State(kReservationValue));
+      as_.Movq(as_.r8, State(kReservationAddress));
+      as_.Movq(State(kReservationAddress), 0);
+      as_.Cmpq(as_.r8, as_.rdx);
+      as_.Jcc(Condition::kNotEqual, *mismatch);
+      RecoveryPoint();
+      switch (size_log2) {
+        case 0:
+          as_.LockCmpXchgb(mem, as_.rcx);
+          break;
+        case 1:
+          as_.LockCmpXchgw(mem, as_.rcx);
+          break;
+        case 2:
+          as_.LockCmpXchgl(mem, as_.rcx);
+          break;
+        default:
+          as_.LockCmpXchgq(mem, as_.rcx);
+          break;
+      }
+      as_.Setcc(Condition::kNotEqual, as_.r8);  // 0 = success, 1 = failure
+      as_.Movzxbl(as_.r8, as_.r8);
+      as_.Jmp(*done);
+      as_.Bind(mismatch);
+      as_.Xorl(as_.rax, as_.rax);
+      RecoveryPoint();
+      switch (size_log2) {
+        case 0:
+          as_.LockXaddb(mem, as_.rax);
+          break;
+        case 1:
+          as_.LockXaddw(mem, as_.rax);
+          break;
+        case 2:
+          as_.LockXaddl(mem, as_.rax);
+          break;
+        default:
+          as_.LockXaddq(mem, as_.rax);
+          break;
+      }
+      as_.Movl(as_.r8, 1);
+      as_.Bind(done);
+      StoreReg(args.rs, as_.r8, false);
+      return;
+    }
   }
 }
 

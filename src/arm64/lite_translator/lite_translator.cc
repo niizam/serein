@@ -7,6 +7,7 @@
 #include "berberis/code_gen_lib/code_gen_lib.h"
 #include "berberis/guest_state/guest_state.h"
 #include "berberis/interpreter/arm64/interpreter.h"  // InterpretInsn
+#include "berberis/kernel_api/run_guest_syscall.h"
 #include "berberis/runtime_primitives/arm64/profile.h"
 #include "berberis/runtime_primitives/platform.h"
 
@@ -728,6 +729,34 @@ void LiteTranslator::TestBranch(const TestBranchArgs& args) {
 
 // ---- System ----
 
+void LiteTranslator::Svc(const ExceptionArgs&) {
+  // As the interpreter: insn_addr stays on the svc during the syscall (clone
+  // emulation relies on it), then execution continues after it, unless the
+  // syscall moved the PC (rt_sigreturn, a guest signal handler that changed
+  // its ucontext).
+  region_end_ = true;
+  as_.Movq(as_.rdi, static_cast<int64_t>(pc_));
+  as_.Movq(State(offsetof(ThreadState, cpu.insn_addr)), as_.rdi);
+  as_.Movq(State(offsetof(ThreadState, residence)), kOutsideGeneratedCode);
+  as_.Movq(as_.rdi, as_.rbp);
+  as_.Call(reinterpret_cast<const void*>(&RunGuestSyscall));
+  as_.Movq(State(offsetof(ThreadState, residence)), kInsideGeneratedCode);
+  as_.Movq(as_.rdx, State(offsetof(ThreadState, cpu.insn_addr)));
+  as_.Movq(as_.rcx, static_cast<int64_t>(pc_));
+  as_.Cmpq(as_.rdx, as_.rcx);
+  Assembler::Label* moved = as_.MakeLabel();
+  as_.Jcc(Condition::kNotEqual, *moved);
+  ExitRegionTo(pc_ + 4);
+  as_.Bind(moved);
+  Assembler::Label* outside = as_.MakeLabel();
+  as_.Movq(as_.r11, as_.rdx);
+  as_.Shrq(as_.r11, int8_t{48});
+  as_.Jcc(Condition::kNotZero, *outside);
+  EmitIndirectDispatch(&as_, as_.rdx);
+  as_.Bind(outside);
+  EmitExitGeneratedCode(&as_, as_.rdx);
+}
+
 void LiteTranslator::Barrier(const BarrierArgs& args) {
   switch (args.op) {
     case BarrierOp::kDmb:
@@ -736,8 +765,9 @@ void LiteTranslator::Barrier(const BarrierArgs& args) {
       return;
     case BarrierOp::kIsb:
       return;
-    case BarrierOp::kClrex:
-      return CallInterpreter(args);
+    case BarrierOp::kClrex:  // the exclusive monitor (lite_translator_atomic.cc)
+      as_.Movq(State(offsetof(ThreadState, cpu.reservation_address)), 0);
+      return;
   }
 }
 

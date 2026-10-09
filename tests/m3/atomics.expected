@@ -1,0 +1,3 @@
+llsc64=800000 llsc32=800000 llsc16=13568 llsc8=0 cas64=800000
+lse_add=800000 lse_set_bits=ffffffff lse_smax=749999 locked=800000
+exit=0

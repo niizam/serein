@@ -324,3 +324,33 @@ FGO). Start the emulator with `-qemu -cpu android64,+fma,+avx2,+bmi1,+bmi2`
 - Validation: 27/27 host tests; fuzzer classes `simd_permute`, `simd_misc`,
   `simd_shift`, `simd_diff`, `simd_same`, `simd_vec`, `simd_scalar`,
   `dp_reg` (seeds 1–2, 1.5×10⁵ iterations each) identical to qemu.
+
+### Exclusives, SVC, FP compare/select/convert (2026-10-09)
+
+- **Exclusive monitor** (single registers): the load records its address
+  and the value seen in `CPUState::reservation_address/value`; the store
+  succeeds iff the address matches and memory still holds that value (one
+  `LOCK CMPXCHG`), and clears the reservation either way. Interpreter and
+  templates use the same protocol; a failing store still faults on an
+  unwritable address (the template does a `LOCK XADD` of 0 there, as the
+  interpreter probes). Like qemu's, it can't see an A→B→A change between
+  the two (Arm would fail the store; real code tolerates both). Pairs
+  (`LDXP`/`STXP`, `CASP`) keep upstream's `MemoryRegionReservation`.
+  `CLREX` clears the reservation inline. New test `tests/m3/atomics.c`
+  (8 threads: exclusives of every size, CAS, LSE, an `LDAXR`/`STLR`
+  spinlock; exact totals, identical to qemu, also interpret-only).
+- **SVC** in translated code: calls `RunGuestSyscall` with `insn_addr` on
+  the svc (as the interpreter does), then chains to the next instruction,
+  or dispatches to wherever the syscall moved the PC (`rt_sigreturn`, a
+  handler's ucontext).
+- **FP** (`lite_translator_fp.cc`): `FMAX/FMIN/FMAXNM/FMINNM` (fast when no
+  NaN and both operand orders give the same bits, which excludes ±0 ties),
+  `FCMP/FCMPE` (`UCOMIS`, NZCV from CF/ZF; unordered → slow path), `FCSEL`
+  (`CMOV` on the bits), `FCVT{Z,N,M,P}S` to W/X (`ROUNDS` + `CVT`; x86's
+  integer-indefinite result → slow path), vector `FCVTZS` on singles.
+  Fused multiply-adds keep the fast path when a multiplicand is zero (the
+  result is exactly the addend). `DUP` from a W register for bytes and
+  halfwords.
+- Validation: 29/29 host tests; fuzzer FP classes (`fp_scalar`, `fp_conv`,
+  `fp_fixed`, `fp_3src`, `fp_dp`, `simd_same`, `simd_misc`,
+  `simd_indexed`) and `ldst_excl`/`ldst_atomic` identical to qemu.

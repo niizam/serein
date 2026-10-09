@@ -53,7 +53,7 @@ class LiteTranslator {
   void BranchReg(const BranchRegArgs& args);
   void CompareBranch(const CompareBranchArgs& args);
   void TestBranch(const TestBranchArgs& args);
-  void Svc(const ExceptionArgs&) { Fail(); }
+  void Svc(const ExceptionArgs& args);
   void Brk(const ExceptionArgs&) { Fail(); }
   void Barrier(const BarrierArgs& args);
   void SystemRegister(const SystemRegisterArgs& args);
@@ -89,6 +89,11 @@ class LiteTranslator {
   bool TrySimdPermute(const SimdArgs& args);
   bool TrySimdIntLane(const SimdArgs& args);
   bool TrySimdWiden(const SimdArgs& args);
+  // FP min/max, compare, select, convert to integer (lite_translator_fp.cc).
+  bool TrySimdFpMisc(const SimdArgs& args);
+  // Branches to an out-of-line interpreter call unless FPCR has its
+  // defaults; returns the label where the template's result is complete.
+  Assembler::Label* EmitFpcrGuard(const SimdArgs& args, Assembler::Label** slow);
   // Branches to an out-of-line interpreter call for this instruction if the
   // host can't produce Arm's result (FPCR not default, FPSR.IXC not yet set,
   // host MXCSR not default). Returns the label to bind where the template's
