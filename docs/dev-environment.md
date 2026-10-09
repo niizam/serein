@@ -49,12 +49,15 @@ plus libraries, i.e. a sysroot.
 - AVD `android11`: `sdk_gphone_x86_64`, Android 11 (API 30), userdebug, with
   the stock `native_bridge_support` ARM64 guest userland in
   `/system/lib64/arm64` and `/system/bin/arm64`.
-- Start it with host GPU rendering; under WSLg that is Mesa llvmpipe.
-  SwiftShader (`swiftshader_indirect`) misses some rendering features games
-  use (black Unity cut-ins in [device.md](device.md)):
+- Start it with host GPU rendering. Under WSLg, Mesa picks llvmpipe
+  (software) unless told otherwise; `GALLIUM_DRIVER=d3d12` selects its D3D12
+  driver, i.e. the Windows GPU (check with `glxinfo -B`; the emulator logs
+  "Graphics Adapter ... D3D12 (<GPU>)"). SwiftShader
+  (`swiftshader_indirect`) misses some rendering features games use (black
+  Unity cut-ins in [device.md](device.md)):
 
   ```bash
-  emulator -avd android11 -gpu host -no-snapshot-save
+  GALLIUM_DRIVER=d3d12 emulator -avd android11 -gpu host -no-snapshot-save
   ```
 - Install serein with `tools/device/avd_install.sh` after every emulator
   start; undo with `tools/device/avd_uninstall.sh` ([device.md](device.md)).

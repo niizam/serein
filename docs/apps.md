@@ -1,13 +1,13 @@
 # App compatibility (M7)
 
 Real apps tried on the Android 11 emulator (`sdk_gphone_x86_64`, started
-with `-gpu host`; [dev-environment.md](dev-environment.md)), installed with
+with `-gpu host` on the real GPU; [dev-environment.md](dev-environment.md)), installed with
 their `arm64-v8a` split only, lite translator on (default).
 
 | App | Version | Engine / native code | Result | Notes |
 |---|---|---|---|---|
 | Fate/Grand Order (EN) | 2.93.0 | Unity 6000.0 (IL2CPP), CRIWARE, FMOD, Firebase | **Plays** (tutorial battle, Noble Phantasm) | Title screen ~64 s after launch (data already downloaded). Needed: guest `/proc/cpuinfo`, `/proc/self/auxv`, `uname` (Unity core count), signal frame on the guest stack. Under `-gpu swiftshader_indirect` NP cut-ins are black (renderer limitation). Slow mostly because of software GL ([device.md](device.md)). |
-| Epic Seven | 1.0.999 | Cocos2d-x + LuaJIT 2.1 (`libur.so`), FMOD, TensorFlow Lite, Stove security (`librhcore.so`), Crashlytics | **Login screen** within 15 s of launch | No undefined instructions or faults; only server-side 404s from the Stove SDK config. After login it downloaded its 3.4 GB of game data. During that session the image's `audioserver` (x86, not translated) aborted once on its own watchdog (`TimeCheck timeout for IAudioFlinger`), a sign of an overloaded host. LuaJIT's JIT exercises translation invalidation on `IC IVAU`. |
+| Epic Seven | 1.0.999 | Cocos2d-x + LuaJIT 2.1 (`libur.so`), FMOD, TensorFlow Lite, Stove security (`librhcore.so`), Crashlytics | **Login screen** within 15 s of launch | No undefined instructions or faults; only server-side 404s from the Stove SDK config. After login it downloaded its 3.4 GB of game data. During that session the image's `audioserver` (x86, not translated) aborted once on its own watchdog (`TimeCheck timeout for IAudioFlinger`), a sign of an overloaded host. LuaJIT's JIT exercises translation invalidation on `IC IVAU`. Not followed further (2026-10-09): FGO is the app we target for now. |
 
 ## Real-app pitfalls to check
 

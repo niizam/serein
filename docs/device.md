@@ -187,3 +187,9 @@ for a FUTEX_WAIT with a timeout interrupted by any handler, SA_RESTART or not
   Unity's debug logging (`__cxa_demangle` for stack traces). On a host with
   a real GPU (e.g. the emulator running on Windows) graphics cost should
   mostly disappear.
+- **Real GPU under WSLg (2026-10-09).** Mesa in WSLg defaulted to llvmpipe
+  although its D3D12 driver works (RTX 3080 Ti here): with
+  `GALLIUM_DRIVER=d3d12` the emulator renders on the GPU and its process
+  uses ~1.1–4.4 host cores instead of ~7, leaving the CPU to the game's
+  translated threads. FGO resumed its tutorial battle ~86 s after launch,
+  rendering correctly. Translation speed is now what limits the game (M8).
