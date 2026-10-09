@@ -4,6 +4,11 @@
 #
 # Targets are named bb_<module>_arm64; tests are bb_arm64_<module>_tests.
 
+# ---- guest_abi: our copies of upstream headers come first ----
+# guest_params_arch.h: narrow integer results fill the whole of x0.
+target_include_directories(bp_libberberis_guest_abi_arm64_headers BEFORE INTERFACE
+  ${CMAKE_CURRENT_SOURCE_DIR}/guest_abi/include)
+
 # ---- decoder (header-only) ----
 add_library(bb_decoder_arm64 INTERFACE)
 target_include_directories(bb_decoder_arm64 INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/decoder/include)
@@ -184,7 +189,8 @@ endif()
 # guest functions through RunGuestCall and the interpreter. Main and
 # InitBerberis as upstream's test_utils/tests_main.cc.
 if(NOT ANDROID)  # host tests
-add_executable(bb_arm64_guest_abi_tests ${BB}/test_utils/tests_main.cc)
+add_executable(bb_arm64_guest_abi_tests ${BB}/test_utils/tests_main.cc
+  guest_abi/narrow_result_test.cc)
 target_link_libraries(bb_arm64_guest_abi_tests PRIVATE
   "$<LINK_LIBRARY:WHOLE_ARCHIVE,bp_libberberis_guest_abi_arm64_unit_tests>"
   bb_runtime_arm64 bp_berberis_test_utils_headers GTest::gtest)

@@ -7,7 +7,7 @@ their `arm64-v8a` split only, lite translator on (default).
 | App | Version | Engine / native code | Result | Notes |
 |---|---|---|---|---|
 | Fate/Grand Order (EN) | 2.93.0 | Unity 6000.0 (IL2CPP), CRIWARE, FMOD, Firebase | **Plays** (tutorial battle, Noble Phantasm) | Title screen ~64 s after launch (data already downloaded). Needed: guest `/proc/cpuinfo`, `/proc/self/auxv`, `uname` (Unity core count), signal frame on the guest stack. Under `-gpu swiftshader_indirect` NP cut-ins are black (renderer limitation). Slow mostly because of software GL ([device.md](device.md)). |
-| Epic Seven | 1.0.999 | Cocos2d-x + LuaJIT 2.1 (`libur.so`), FMOD, TensorFlow Lite, Stove security (`librhcore.so`), Crashlytics | **Login screen** within 15 s of launch | No undefined instructions or faults; only server-side 404s from the Stove SDK config. Gameplay not yet tried (needs an account). LuaJIT's JIT exercises translation invalidation on `IC IVAU`. |
+| Epic Seven | 1.0.999 | Cocos2d-x + LuaJIT 2.1 (`libur.so`), FMOD, TensorFlow Lite, Stove security (`librhcore.so`), Crashlytics | **Login screen** within 15 s of launch | No undefined instructions or faults; only server-side 404s from the Stove SDK config. After login it downloaded its 3.4 GB of game data. During that session the image's `audioserver` (x86, not translated) aborted once on its own watchdog (`TimeCheck timeout for IAudioFlinger`), a sign of an overloaded host. LuaJIT's JIT exercises translation invalidation on `IC IVAU`. |
 
 ## Real-app pitfalls to check
 
@@ -18,7 +18,7 @@ the status column says otherwise.
 | # | Area | Pitfall | Status |
 |---|---|---|---|
 | 1 | linker / procfs | Inline-hook engines (ShadowHook, xDL) take the dynamic linker's path from `dl_iterate_phdr` and reopen it; device-ID and anti-tamper SDKs find the linker by its path in `/proc/self/maps`. Under translation both paths name the host x86-64 linker. | to check (we emulate only `/proc/cpuinfo` and `/proc/self/auxv`) |
-| 2 | proxies / ABI | A host function returning `bool`/`jboolean`/`jshort` sets only the low bits of `rax`; copied into `x0` as is, the upper bits are stale. C callers ignore them, Rust code compares the whole `w0`. | to check in the trampolines |
+| 2 | proxies / ABI | A host function returning `bool`/`jboolean`/`jshort` sets only the low bits of `rax`; copied into `x0` as is, the upper bits are stale. C callers ignore them, Rust code compares the whole `w0`. | **fixed** 2026-10-09: results zero-extended into `x0` ([device.md](device.md#jni-test-app)) |
 | 3 | linker namespaces | An app namespace that can see the system search path lets an app's global `operator new` (e.g. `libunity.so`) interpose over non-public system libraries. App namespaces must reach public libraries only through namespace links. | to check against our linker config |
 | 4 | EGL | `eglGetProcAddress` must not return NULL for a proc whose extension the driver advertises (Chromium calls such procs without checking). | to check |
 | 5 | OpenSL ES / OpenMAX AL | Callback registrations (e.g. the Android buffer queue's) and interfaces obtained through `GetInterface` must be wrapped, not left as aborting stubs. | to check with audio apps |

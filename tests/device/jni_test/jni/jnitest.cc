@@ -143,6 +143,16 @@ jstring RunNativeChecks(JNIEnv* env, jclass) {
     fclose(f);
   }
   if (proc_hwcap != getauxval(AT_HWCAP)) err += "proc-auxv;";
+  // A host function's jboolean result must fill all of x0, as an ARM64
+  // callee's does (Rust tests all of w0): call ExceptionCheck through a
+  // pointer typed to return 64 bits. x0 held the JNIEnv* on entry.
+  auto exception_check64 =
+      reinterpret_cast<unsigned long (*)(JNIEnv*)>(env->functions->ExceptionCheck);
+  if (unsigned long x0 = exception_check64(env); x0 != 0) {
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%#lx", x0);
+    err += std::string("narrow-return(") + buf + ");";
+  }
   return env->NewStringUTF(err.c_str());
 }
 

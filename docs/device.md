@@ -87,12 +87,26 @@ prints the checks. Status (2026-10-09, Android 11 emulator): **7/7 pass**:
 `RegisterNatives` from `JNI_OnLoad`, a `Java_`-named method found through the
 bridge, strings and arrays, FP math, calls back into Java, 8 native threads
 attaching to the VM, and native-only checks (malloc, C++ containers and
-exceptions, `setjmp`/`longjmp`, a guest signal handler, syscalls).
+exceptions, `setjmp`/`longjmp`, a guest signal handler, syscalls, and a
+host function's narrow result filling `x0`).
 
 Found on the way: ART before Android 14 registers `RegisterNatives` function
 pointers as they are (newer ART asks the bridge, callback v8), so our copy of
 upstream's `jni/jni_trampolines.cc` (`src/arm64/jni/`) wraps guest pointers
 itself.
+
+**Narrow results of host functions** (2026-10-09). A host function returning
+`bool`, `jboolean`, `char`, `short` or `int` sets only the low bits of `rax`.
+Upstream's trampolines stored just those bytes into `x0`, so the rest of `x0`
+kept the first argument, e.g. `ExceptionCheck` returned `0x7df96c921700` for
+`false` (the `JNIEnv*` with its low byte cleared). AAPCS64 leaves those bits
+unspecified, but compilers always write the whole of `w0`, and some code
+relies on that: Rust compares all of `w0` for a `bool`. Our copy of
+`guest_abi/arm64/.../guest_params_arch.h` (`src/arm64/guest_abi/include`,
+ahead of upstream's on the include path) zero-extends narrow integer results
+into the whole register, for the libc/EGL/... proxies and JNI alike. Tests:
+`NarrowResult.*` in `arm64_guest_abi`, and `narrow-return` in the JNI app.
+The image's own bridge fails that check.
 
 ## Real app: Fate/Grand Order (Unity 6, IL2CPP, arm64-only)
 
