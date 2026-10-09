@@ -19,6 +19,21 @@
 
 namespace berberis::arm64 {
 
+// Optimisations that can be turned off for debugging (docs/jit.md): the
+// property debug.berberis.lite_opts (device) or BERBERIS_LITE_OPTS (host),
+// comma-separated: nog (no GPR cache), nov (no V cache), nosb (regions end
+// at conditional branches), nof (flags not reused from host EFLAGS), nofg
+// (FP guards on every instruction).
+struct LiteOptions {
+  bool gpr_cache = true;
+  bool v_cache = true;
+  bool superblocks = true;
+  bool host_flags = true;
+  bool region_fp_guards = true;
+  bool cb_superblocks = true;    // nocb: CBZ/CBNZ/TBZ/TBNZ end the region
+};
+const LiteOptions& GetLiteOptions();
+
 class LiteTranslator {
  public:
   using Assembler = x86_64::Assembler;
@@ -30,8 +45,6 @@ class LiteTranslator {
 
   // ---- Region driver interface ----
 
-  // Once, before the first instruction (the target of in-region loops).
-  void BeginRegion(GuestAddr start);
   void StartInsn(GuestAddr pc);
   // False if the last instruction has no template; then no code was emitted
   // for it.
@@ -210,13 +223,13 @@ class LiteTranslator {
   // A conditional branch: jumps to `target` (out of line) if `cond` holds,
   // and the region continues at the next instruction.
   void BranchOut(Condition cond, GuestAddr target);
-  // Leaves for `target` with `cache` written back, or loops to the region
-  // start (checking for pending signals).
+  // Leaves for `target` with `cache` written back. Always through the
+  // translation cache, even for a branch back to the region start: a loop
+  // kept inside the region would go on running its code after the start's
+  // translation was replaced (docs/jit.md).
   void EmitExitTo(GuestAddr target, const RegCache& cache);
 
   Assembler as_;
-  GuestAddr region_start_ = 0;
-  Assembler::Label* start_label_ = nullptr;
   bool flags_in_host_ = false;   // host flags hold NZCV at this point
   // Checked at run time since the region start or the last interpreter call
   // (EmitFpGuards, EmitFpcrGuard).

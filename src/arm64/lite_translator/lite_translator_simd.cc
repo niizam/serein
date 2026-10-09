@@ -85,7 +85,7 @@ Assembler::Label* LiteTranslator::EmitFpGuards(const SimdArgs& args, Assembler::
   Assembler::Label* resume = as_.MakeLabel();
   const SimdArgs* stored = new SimdArgs(args);
   simd_slow_paths_.push_back({*slow, resume, stored, pc_, cache_, {}});
-  if (fp_checked_) {
+  if (fp_checked_ && GetLiteOptions().region_fp_guards) {
     return resume;
   }
   Assembler::Label* fail = as_.MakeLabel();

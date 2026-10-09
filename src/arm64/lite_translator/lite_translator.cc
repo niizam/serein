@@ -2,15 +2,19 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
+
+#if defined(__BIONIC__)
+#include <sys/system_properties.h>
+#endif
 
 #include "berberis/base/checks.h"
 #include "berberis/code_gen_lib/code_gen_lib.h"
 #include "berberis/guest_state/guest_state.h"
-#include "berberis/guest_state/guest_state_opaque.h"  // kPendingSignalsPresent
 #include "berberis/interpreter/arm64/interpreter.h"  // InterpretInsn
 #include "berberis/kernel_api/run_guest_syscall.h"
 #include "berberis/runtime_primitives/arm64/profile.h"
-#include "berberis/runtime_primitives/runtime_library.h"  // kEntryExitGeneratedCode
 #include "berberis/runtime_primitives/platform.h"
 
 namespace berberis::arm64 {
@@ -48,17 +52,39 @@ constexpr uint16_t FlagsFromNzcv(uint8_t nzcv) {
 
 }  // namespace
 
-void LiteTranslator::BeginRegion(GuestAddr start) {
-  region_start_ = start;
-  start_label_ = as_.MakeLabel();
-  as_.Bind(start_label_);
+const LiteOptions& GetLiteOptions() {
+  static const LiteOptions options = [] {
+    LiteOptions o;
+    const char* value = getenv("BERBERIS_LITE_OPTS");
+#if defined(__BIONIC__)
+    static char prop[PROP_VALUE_MAX] = {};
+    if (__system_property_get("debug.berberis.lite_opts", prop) > 0) {
+      value = prop;
+    }
+#endif
+    // Comma-separated tokens.
+    for (const char* p = value; p && *p;) {
+      const char* end = strchr(p, ',');
+      size_t len = end ? static_cast<size_t>(end - p) : strlen(p);
+      auto is = [&](const char* token) { return len == strlen(token) && !strncmp(p, token, len); };
+      if (is("nog")) o.gpr_cache = false;
+      if (is("nov")) o.v_cache = false;
+      if (is("nosb")) o.superblocks = false;
+      if (is("nof")) o.host_flags = false;
+      if (is("nofg")) o.region_fp_guards = false;
+      if (is("nocb")) o.cb_superblocks = false;
+      p = end ? end + 1 : nullptr;
+    }
+    return o;
+  }();
+  return options;
 }
 
 void LiteTranslator::StartInsn(GuestAddr pc) {
   pc_ = pc;
   success_ = true;
   insn_start_ = as_.pc();
-  flags_in_host_ = flags_set_here_;
+  flags_in_host_ = flags_set_here_ && GetLiteOptions().host_flags;
   flags_set_here_ = false;
 }
 
@@ -130,16 +156,6 @@ void LiteTranslator::EmitExitTo(GuestAddr target, const RegCache& cache) {
     EmitExitGeneratedCode(&as_, as_.rax);
     return;
   }
-  if (target == region_start_ && start_label_) {
-    // A loop within the region: leave only if a signal is pending. The
-    // region start expects an empty register cache, which any state is.
-    as_.Movq(as_.rax, static_cast<int64_t>(target));
-    as_.Cmpb({.base = as_.rbp, .disp = offsetof(ThreadState, pending_signals_status)},
-             kPendingSignalsPresent);
-    as_.Jcc32(Condition::kEqual, kEntryExitGeneratedCode);
-    as_.Jmp(*start_label_);
-    return;
-  }
   EmitDirectDispatch(&as_, target, /*check_pending_signals=*/true);
 }
 
@@ -147,6 +163,10 @@ void LiteTranslator::BranchOut(Condition cond, GuestAddr target) {
   Assembler::Label* taken = as_.MakeLabel();
   as_.Jcc(cond, *taken);
   side_exits_.push_back({taken, target, cache_});
+  if (!GetLiteOptions().superblocks) {
+    region_end_ = true;
+    ExitRegionTo(pc_ + 4);
+  }
 }
 
 // ---- Registers ----
@@ -158,6 +178,9 @@ LiteTranslator::Register LiteTranslator::CacheReg(int slot) {
 }
 
 int LiteTranslator::CacheSlot(uint8_t reg, bool load) {
+  if (!GetLiteOptions().gpr_cache) {
+    return -1;
+  }
   int free_slot = -1;
   for (int slot = 0; slot < RegCache::kSlots; slot++) {
     if (cache_.guest[slot] == reg) {
@@ -213,6 +236,9 @@ LiteTranslator::Assembler::XMMRegister LiteTranslator::VCacheReg(int slot) {
 }
 
 int LiteTranslator::VCacheSlot(uint8_t reg, bool load) {
+  if (!GetLiteOptions().v_cache) {
+    return -1;
+  }
   int free_slot = -1;
   for (int slot = 0; slot < RegCache::kVSlots; slot++) {
     if (cache_.vguest[slot] == reg) {
@@ -850,7 +876,7 @@ void LiteTranslator::CondBranch(const CondBranchArgs& args) {
 }
 
 void LiteTranslator::BranchImm(const BranchImmArgs& args) {
-  region_end_ = true;  // a branch to the region start loops (EmitExitTo)
+  region_end_ = true;
   if (args.link) {
     as_.Movq(as_.rcx, static_cast<int64_t>(pc_ + 4));
     StoreReg(30, as_.rcx, true);
@@ -881,12 +907,20 @@ void LiteTranslator::CompareBranch(const CompareBranchArgs& args) {
   LoadReg(as_.rcx, args.rt, args.sf);
   as_.Testq(as_.rcx, as_.rcx);
   BranchOut(args.nonzero ? Condition::kNotZero : Condition::kZero, pc_ + args.offset);
+  if (!GetLiteOptions().cb_superblocks && !region_end_) {
+    region_end_ = true;
+    ExitRegionTo(pc_ + 4);
+  }
 }
 
 void LiteTranslator::TestBranch(const TestBranchArgs& args) {
   LoadReg(as_.rcx, args.rt, true);
   as_.Btq(as_.rcx, static_cast<int8_t>(args.bit));
   BranchOut(args.nonzero ? Condition::kCarry : Condition::kNotCarry, pc_ + args.offset);
+  if (!GetLiteOptions().cb_superblocks && !region_end_) {
+    region_end_ = true;
+    ExitRegionTo(pc_ + 4);
+  }
 }
 
 // ---- System ----

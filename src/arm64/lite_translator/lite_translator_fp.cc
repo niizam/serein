@@ -35,7 +35,7 @@ Assembler::Label* LiteTranslator::EmitFpcrGuard(const SimdArgs& args, Assembler:
   Assembler::Label* resume = as_.MakeLabel();
   const SimdArgs* stored = new SimdArgs(args);
   simd_slow_paths_.push_back({*slow, resume, stored, pc_, cache_, {}});
-  if (fpcr_checked_) {
+  if (fpcr_checked_ && GetLiteOptions().region_fp_guards) {
     return resume;
   }
   Assembler::Label* fail = as_.MakeLabel();
