@@ -519,6 +519,6 @@ Second pass on the same profile:
 - Scalar and vector `FRINTN/P/M/Z/I` (`ROUNDPS/SS` with the precision
   exception suppressed; FRINTX and FRINTA stay calls), scalar `FSQRT` (the
   assembler has no packed SQRT), scalar `SCVTF Sd/Dd`.
-- Special-value tests against qemu (`fmax`, `frint`, `frecpe` programs in
-  the scratch area; hashes of results and FPSR) agree, translated and
-  interpreted.
+- Special-value tests against qemu, now host tests `arm64_m3_fp_minmax`,
+  `fp_recip` (every FRECPE mantissa step at eleven exponents) and `fp_round`
+  (hashes of results and FPSR), agree, translated and interpreted.
