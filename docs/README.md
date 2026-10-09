@@ -11,6 +11,7 @@ AOSP's Berberis translator and native_bridge_support.
 | [build.md](build.md) | Standalone CMake build: how to build/test, Soong→CMake mapping, gotchas, module status |
 | [arm64-port.md](arm64-port.md) | ARM64 guest: Berberis per-guest interface, conventions, decoder/interpreter/runner, runtime, tests and fuzzing |
 | [jit.md](jit.md) | ARM64 lite translator (M6): conventions, NZCV, memory, regions, SIMD&FP templates, results |
+| [apps.md](apps.md) | Real apps tried (M7): results and notes, how to test an app |
 | [device.md](device.md) | Device build (NDK), NativeBridge pieces, deployment on the Android 11 emulator, app notes |
 | [dev-environment.md](dev-environment.md) | WSL2 setup, toolchains, qemu as test oracle, the emulator |
 
@@ -20,4 +21,4 @@ AOSP's Berberis translator and native_bridge_support.
 - **M2–M4:** ARM64 decoder + interpreter for the whole target profile (integer, LSE, FP through a bit-exact software FP core, Advanced SIMD, AES/SHA/PMULL/CRC32), syscall layer, full runtime with guest threads and signals. Instruction and FP self-tests match qemu-aarch64; a differential fuzzer ran ≥10⁸ instructions per class with no unexplained divergence ([arm64-port.md](arm64-port.md)).
 - **M5:** the NativeBridge library and proxies build with the NDK; an `arm64-v8a`-only JNI test app passes on the Android 11 emulator, and a Unity 6 game runs ([device.md](device.md)).
 - **M6:** the lite translator (on by default) runs `tests/bench/cpu_bench.c` ~33× faster than the interpreter ([jit.md](jit.md)).
-- **Next:** M7, real-app compatibility.
+- **M7 (in progress):** real apps: Fate/Grand Order plays; Epic Seven reaches its login screen ([apps.md](apps.md)).

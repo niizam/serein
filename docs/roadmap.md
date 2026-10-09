@@ -13,7 +13,7 @@ relative (S/M/L/XL), not calendar estimates.
 | M4 | Full A64 target profile | XL | Differential fuzzer: no unexplained divergences vs qemu over 10⁸ instructions for every implemented class | **done**: the whole target profile ([requirements.md](requirements.md#arm64-a64)); ≥10⁸ fuzzed instructions per class (22 classes) with no unexplained divergence from qemu |
 | M5 | Device build + NativeBridge on Android 11 x86_64 | L | NDK build of `libberberis_arm64.so` + proxies installed; JNI test APK (`arm64-v8a` only) launches and passes | **done** on the Android 11 emulator (JNI test APK 7/7; a Unity 6 game runs) ([device.md](device.md)) |
 | M6 | Lite translator (JIT tier 1) | XL | Same test suites pass with the JIT on; `tests/bench/cpu_bench.c` within 4× of native x86-64 | **done** (2026-10-09): on by default; all host tests, fuzzer and JNI APK pass with it; cpu_bench 0.138 s = 3.5× native (interpreter 4.6 s); FGO title screen in ~64 s ([jit.md](jit.md)) |
-| M7 | Real-app compatibility pass | L | List of target apps/games runs; gaps triaged into issues | todo |
+| M7 | Real-app compatibility pass | L | List of target apps/games runs; gaps triaged into issues | **in progress**: [apps.md](apps.md) (FGO plays; Epic Seven to login) |
 | M8 | ARM64 performance work (heavy optimizer, register caching, vdso, …) | XL | `cpu_bench` within 2× of native x86-64; game workloads profiled | todo |
 | M9 | ARM32 guest (A32/T32, VFP/NEON) | XL | M2–M5 equivalents for `armeabi-v7a` | todo |
 
