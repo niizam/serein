@@ -58,41 +58,96 @@ bool LiteTranslator::TrySimdFpMisc(const SimdArgs& args) {
     case VecOp::kFmaxnm:
     case VecOp::kFminnm: {
       // Without NaN operands FMAXNM/FMINNM equal FMAX/FMIN, and x86 MAX/MIN
-      // equal Arm's except for (+0, -0), where x86 returns the second
-      // operand: computing both operand orders and requiring the same bits
-      // rules that out. No flags (FPCR default, so no flush to zero).
+      // (a > b ? a : b) equal Arm's except for (+0, -0); equal lanes take
+      // a & b (max) or a | b (min), which gives +0 or -0 as Arm does. Quiet
+      // NaNs (single precision) follow Arm's propagation: FMAX/FMIN return
+      // the first NaN operand, FMAXNM/FMINNM the number (or the first NaN if
+      // both are). Signalling NaNs (IOC) and double NaNs take the slow path.
+      // No flags otherwise (FPCR default, so no flush to zero).
       if (!args.scalar && dbl && !args.q) {
         return false;
       }
       bool max = args.op == VecOp::kFmax || args.op == VecOp::kFmaxnm;
+      bool nm = args.op == VecOp::kFmaxnm || args.op == VecOp::kFminnm;
       unsigned lanes = args.scalar ? 1 : dbl ? 2 : (args.q ? 4 : 2);
       Assembler::Label* slow;
       Assembler::Label* resume = EmitFpcrGuard(args, &slow);
-      LoadV(as_.xmm0, args.rn);
-      LoadV(as_.xmm1, args.rm);
-      as_.Movdqa(as_.xmm2, as_.xmm0);
-      as_.Movdqa(as_.xmm3, as_.xmm1);
+      XMMRegister a = as_.xmm0, b = as_.xmm1, r = as_.xmm2, eq = as_.xmm3, t = as_.xmm4,
+                  un = as_.xmm5;
+      LoadV(a, args.rn);
+      LoadV(b, args.rm);
+      as_.Movdqa(r, a);
+      as_.Movdqa(eq, a);
+      as_.Movdqa(t, a);
+      as_.Movdqa(un, a);
       if (dbl) {
-        max ? as_.Maxpd(as_.xmm2, as_.xmm1) : as_.Minpd(as_.xmm2, as_.xmm1);
-        max ? as_.Maxpd(as_.xmm3, as_.xmm0) : as_.Minpd(as_.xmm3, as_.xmm0);
-        as_.Cmpunordpd(as_.xmm0, as_.xmm1);
-        as_.Movmskpd(as_.rax, as_.xmm0);
-        as_.Pcmpeqq(as_.xmm3, as_.xmm2);
-        as_.Movmskpd(as_.rcx, as_.xmm3);
+        max ? as_.Maxpd(r, b) : as_.Minpd(r, b);
+        as_.Cmpeqpd(eq, b);
+        as_.Cmpunordpd(un, b);
+        as_.Movmskpd(as_.rax, un);
       } else {
-        max ? as_.Maxps(as_.xmm2, as_.xmm1) : as_.Minps(as_.xmm2, as_.xmm1);
-        max ? as_.Maxps(as_.xmm3, as_.xmm0) : as_.Minps(as_.xmm3, as_.xmm0);
-        as_.Cmpunordps(as_.xmm0, as_.xmm1);
-        as_.Movmskps(as_.rax, as_.xmm0);
-        as_.Pcmpeqd(as_.xmm3, as_.xmm2);
-        as_.Movmskps(as_.rcx, as_.xmm3);
+        max ? as_.Maxps(r, b) : as_.Minps(r, b);
+        as_.Cmpeqps(eq, b);
+        as_.Cmpunordps(un, b);
+        as_.Movmskps(as_.rax, un);
       }
-      // Slow if any lane is unordered or the two orders differ.
-      as_.Notl(as_.rcx);
-      as_.Orl(as_.rax, as_.rcx);
+      max ? as_.Pand(t, b) : as_.Por(t, b);
+      as_.Pand(t, eq);
+      as_.Pandn(eq, r);
+      as_.Por(eq, t);  // eq: the result for ordered lanes
       as_.Testl(as_.rax, static_cast<int32_t>((1u << lanes) - 1));
-      as_.Jcc(Condition::kNotZero, *slow);
-      StoreVResult(as_.xmm2, args);
+      if (dbl) {
+        as_.Jcc(Condition::kNotZero, *slow);
+      } else {
+        Assembler::Label* done = as_.MakeLabel();
+        as_.Jcc(Condition::kZero, *done);
+        // Signalling NaN in a or b: 0x7f800000 < |x| < 0x7fc00000.
+        auto any_snan = [&](XMMRegister x) {
+          as_.Movl(as_.rcx, 0x7fffffff);
+          as_.Movd(t, as_.rcx);
+          as_.Pshufd(t, t, int8_t{0});
+          as_.Pand(t, x);
+          as_.Movl(as_.rcx, 0x7f800000);
+          as_.Movd(r, as_.rcx);
+          as_.Pshufd(r, r, int8_t{0});
+          as_.Pcmpgtd(t, r);  // NaN
+          as_.Movl(as_.rcx, 0x7fc00000);
+          as_.Movd(r, as_.rcx);
+          as_.Pshufd(r, r, int8_t{0});
+          as_.Movdqa(as_.xmm6, x);
+          as_.Pand(as_.xmm6, r);
+          as_.Pcmpeqd(as_.xmm6, r);  // quiet bit and exponent all set
+          as_.Pandn(as_.xmm6, t);    // NaN and not quiet
+          as_.Movmskps(as_.rcx, as_.xmm6);
+          as_.Orl(as_.rdx, as_.rcx);
+        };
+        as_.Xorl(as_.rdx, as_.rdx);
+        any_snan(a);
+        any_snan(b);
+        as_.Testl(as_.rdx, static_cast<int32_t>((1u << lanes) - 1));
+        as_.Jcc(Condition::kNotZero, *slow);
+        // NaN lanes: pick a or b by which is NaN (sel = lanes taking b).
+        as_.Movdqa(t, a);
+        as_.Cmpunordps(t, a);  // a is NaN
+        if (nm) {
+          as_.Movdqa(r, b);
+          as_.Cmpordps(r, b);  // b is a number
+          as_.Pand(t, r);      // take b if a is NaN and b is not
+        } else {
+          as_.Pcmpeqd(r, r);
+          as_.Pxor(t, r);      // take b unless a is NaN
+        }
+        as_.Movdqa(r, b);
+        as_.Pand(r, t);
+        as_.Pandn(t, a);
+        as_.Por(r, t);         // NaN-lane result
+        as_.Pand(r, un);
+        as_.Pandn(un, eq);
+        as_.Por(un, r);
+        as_.Movdqa(eq, un);
+        as_.Bind(done);
+      }
+      StoreVResult(eq, args);
       BindResume(resume);
       return true;
     }
@@ -345,6 +400,73 @@ bool LiteTranslator::TrySimdFpMisc(const SimdArgs& args) {
       BindResume(resume);
       return true;
     }
+    case VecOp::kFrint:
+    case VecOp::kFsqrt: {
+      // FRINTN/P/M/Z (and FRINTI under FPCR's default rounding): ROUNDPS/
+      // ROUNDSS with the precision exception suppressed, no flags. FRINTX
+      // (inexact: IXC) and FRINTA (ties away) stay interpreter calls. FSQRT:
+      // IEEE exact rounding; IXC is the only flag for non-negative inputs
+      // (FpGuards: IXC already set). NaN and negative inputs take the slow
+      // path (IOC, default NaN). FSQRT is scalar only.
+      bool sqrt = args.op == VecOp::kFsqrt;
+      if ((!args.scalar && dbl && !args.q) || (sqrt && !args.scalar)) {
+        return false;
+      }
+      int8_t mode = 0;
+      if (!sqrt) {
+        if (args.imm2 != 0) {
+          return false;
+        }
+        switch (args.imm) {
+          case kFpRoundTieEven:
+          case kFpRoundFpcr:
+            mode = 8;
+            break;
+          case kFpRoundNegInf:
+            mode = 9;
+            break;
+          case kFpRoundPosInf:
+            mode = 10;
+            break;
+          case kFpRoundZero:
+            mode = 11;
+            break;
+          default:
+            return false;
+        }
+      }
+      unsigned lanes = args.scalar ? 1 : dbl ? 2 : (args.q ? 4 : 2);
+      Assembler::Label* slow;
+      Assembler::Label* resume = sqrt ? EmitFpGuards(args, &slow) : EmitFpcrGuard(args, &slow);
+      XMMRegister x = as_.xmm0, t = as_.xmm1;
+      LoadV(x, args.rn);
+      as_.Movdqa(t, x);
+      if (sqrt) {
+        as_.Xorps(as_.xmm2, as_.xmm2);
+        dbl ? as_.Cmpnlepd(t, as_.xmm2) : as_.Cmpnleps(t, as_.xmm2);  // !(x <= 0): NaN or > 0
+        as_.Movdqa(as_.xmm3, x);
+        dbl ? as_.Cmpeqpd(as_.xmm3, as_.xmm2) : as_.Cmpeqps(as_.xmm3, as_.xmm2);
+        as_.Por(t, as_.xmm3);  // x > 0, x == +-0 or NaN
+        as_.Movdqa(as_.xmm3, x);
+        dbl ? as_.Cmpordpd(as_.xmm3, x) : as_.Cmpordps(as_.xmm3, x);
+        as_.Pand(t, as_.xmm3);  // ok: not NaN and x >= 0 (or -0)
+        dbl ? as_.Movmskpd(as_.rax, t) : as_.Movmskps(as_.rax, t);
+        as_.Notl(as_.rax);
+      } else {
+        dbl ? as_.Cmpunordpd(t, x) : as_.Cmpunordps(t, x);
+        dbl ? as_.Movmskpd(as_.rax, t) : as_.Movmskps(as_.rax, t);
+      }
+      as_.Testl(as_.rax, static_cast<int32_t>((1u << lanes) - 1));
+      as_.Jcc(Condition::kNotZero, *slow);
+      if (sqrt) {
+        dbl ? as_.Sqrtsd(x, x) : as_.Sqrtss(x, x);  // scalar only (no SQRTPS here)
+      } else {
+        dbl ? as_.Roundpd(x, x, mode) : as_.Roundps(x, x, mode);
+      }
+      StoreVResult(x, args);
+      BindResume(resume);
+      return true;
+    }
     case VecOp::kFaddp: {
       // Pairwise add: HADDPS/HADDPD add each pair with one rounding, as Arm.
       if (!args.scalar && dbl && !args.q) {
@@ -371,16 +493,27 @@ bool LiteTranslator::TrySimdFpMisc(const SimdArgs& args) {
       return true;
     }
     case VecOp::kIntToFp: {
-      // Vector SCVTF on 32-bit lanes (no fixed point): CVTDQ2PS rounds to
-      // nearest even like FPCR's default; inexactness needs IXC set.
-      if (dbl || args.scalar || (args.imm2 & 1) || args.imm64 != 0) {
+      // SCVTF (no fixed point): vector on 32-bit lanes (CVTDQ2PS) or scalar
+      // (CVTSI2SS/SD). Rounds to nearest even like FPCR's default;
+      // inexactness needs IXC set.
+      if ((args.imm2 & 1) || args.imm64 != 0 || (!args.scalar && dbl)) {
         return false;
       }
       Assembler::Label* slow;
       Assembler::Label* resume = EmitFpGuards(args, &slow);
       (void)slow;
-      LoadV(as_.xmm0, args.rn);
-      as_.Cvtdq2ps(as_.xmm0, as_.xmm0);
+      if (args.scalar) {
+        if (dbl) {
+          as_.Movq(as_.rcx, VMem(args.rn));
+        } else {
+          as_.Movsxlq(as_.rcx, VMem(args.rn));
+        }
+        as_.Xorps(as_.xmm0, as_.xmm0);
+        dbl ? as_.Cvtsi2sdq(as_.xmm0, as_.rcx) : as_.Cvtsi2ssq(as_.xmm0, as_.rcx);
+      } else {
+        LoadV(as_.xmm0, args.rn);
+        as_.Cvtdq2ps(as_.xmm0, as_.xmm0);
+      }
       StoreVResult(as_.xmm0, args);
       BindResume(resume);
       return true;

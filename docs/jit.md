@@ -509,3 +509,16 @@ for
   tiny results take the slow path.
 
 All fuzzer classes identical to qemu; 31/31 host tests.
+
+Second pass on the same profile:
+- `FMAX/FMIN/FMAXNM/FMINNM` no longer leave on signed zeros (equal lanes take
+  `a & b` for max, `a | b` for min) or on quiet NaNs in single precision
+  (Arm's propagation as a select: FMAX/FMIN return the first NaN operand,
+  the NM forms the number). Signalling NaNs (IOC) and double NaNs stay slow.
+  FGO's clamps hit this ~0.26 M times/s.
+- Scalar and vector `FRINTN/P/M/Z/I` (`ROUNDPS/SS` with the precision
+  exception suppressed; FRINTX and FRINTA stay calls), scalar `FSQRT` (the
+  assembler has no packed SQRT), scalar `SCVTF Sd/Dd`.
+- Special-value tests against qemu (`fmax`, `frint`, `frecpe` programs in
+  the scratch area; hashes of results and FPSR) agree, translated and
+  interpreted.
