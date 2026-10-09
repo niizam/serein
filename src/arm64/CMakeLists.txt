@@ -63,11 +63,11 @@ add_library(bb_guest_os_primitives_arm64 STATIC
   guest_os_primitives/guest_clone.cc
   guest_os_primitives/guest_setjmp.cc
   guest_os_primitives/pc_sampler.cc
+  guest_os_primitives/guest_signal_handling.cc
   guest_os_primitives/guest_signal_handling_arch.cc
   guest_os_primitives/gen_syscall_numbers_x86_64.cc
   ${BB_GOP}/guest_map_shadow.cc
   ${BB_GOP}/guest_signal_action.cc
-  ${BB_GOP}/guest_signal_handling.cc
   ${BB_GOP}/guest_thread.cc
   ${BB_GOP}/guest_thread_clone.cc
   ${BB_GOP}/guest_thread_key.cc

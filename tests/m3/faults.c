@@ -90,6 +90,30 @@ static void TestLoad(void) {
   TestLoadFault((char*)16);
 }
 
+// Addresses at or above 2^47 (after Top Byte Ignore): on an x86-64 host
+// these are non-canonical, so the fault has to be reported as Linux on Arm
+// does: SEGV_MAPERR with the address, tag bits cleared.
+static void TestNonCanonical(void) {
+  static const uint64_t kAddrs[] = {1ull << 50, (0xb4ull << 56) | (1ull << 50) | 0x40,
+                                    (1ull << 55) | 8};
+  for (unsigned i = 0; i < sizeof(kAddrs) / sizeof(kAddrs[0]); i++) {
+    uint64_t bad = kAddrs[i], untagged = bad & ((1ull << 56) - 1);
+    Reset();
+    uint64_t dst = 0x5555;
+    asm volatile("mov x1, %[dst]\n ldr x1, [%[addr]]\n mov %[dst], x1\n"
+                 : [dst] "+r"(dst) : [addr] "r"(bad) : "x1", "memory");
+    int load_ok = got_sig == SIGSEGV && got_code == SEGV_MAPERR && got_addr == untagged &&
+                  dst == 0x5555;
+    Reset();
+    asm volatile("str %[v], [%[addr], #8]\n" :: [v] "r"(dst), [addr] "r"(bad) : "memory");
+    int store_ok = got_sig == SIGSEGV && got_code == SEGV_MAPERR && got_addr == untagged + 8;
+    Reset();
+    asm volatile("movi v2.16b, #7\n ldr q2, [%[addr]]\n" :: [addr] "r"(bad) : "v2", "memory");
+    int simd_ok = got_sig == SIGSEGV && got_code == SEGV_MAPERR && got_addr == untagged;
+    printf("noncanonical %u: load=%d store=%d simd=%d\n", i, load_ok, store_ok, simd_ok);
+  }
+}
+
 static void TestStoreRestart(void) {
   Reset();
   char* page = mmap(NULL, page_size, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -254,7 +278,7 @@ static const struct {
 } kSections[] = {
     {"load", TestLoad},           {"store", TestStoreRestart}, {"illegal", TestIllegal},
     {"alignment", TestAlignment}, {"pc", TestPc},              {"overflow", TestStackOverflow},
-    {"unhandled", TestUnhandled},
+    {"unhandled", TestUnhandled}, {"noncanonical", TestNonCanonical},
 };
 
 // Runs every section, or only those named on the command line.

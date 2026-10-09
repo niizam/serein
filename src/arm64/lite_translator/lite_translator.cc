@@ -16,6 +16,7 @@
 #include "berberis/interpreter/arm64/interpreter.h"  // InterpretInsn
 #include "berberis/kernel_api/run_guest_syscall.h"
 #include "berberis/runtime_primitives/arm64/hwcap.h"
+#include "berberis/runtime_primitives/arm64/interpret_at_recovery.h"
 #include "berberis/runtime_primitives/arm64/profile.h"
 #include "berberis/runtime_primitives/platform.h"
 #include "berberis/runtime_primitives/runtime_library.h"  // kEntryExitGeneratedCode
@@ -27,6 +28,20 @@ namespace {
 using Assembler = LiteTranslator::Assembler;
 using Condition = LiteTranslator::Condition;
 using Operand = LiteTranslator::Operand;
+
+// Recovery path (EmitRecoveryCode): where to leave translated code after a
+// fault at the instruction at pc. A #GP comes with a request to interpret
+// the instruction (interpret_at_recovery.h), which raises the guest's fault;
+// otherwise the guest signal is already pending and pc is where it's
+// delivered.
+GuestAddr LeaveAtRecovery(ThreadState* state, GuestAddr pc) {
+  bool interpret = InterpretAtRecoveryRequested(state);
+  state->cpu.insn_addr = pc;
+  if (interpret) {
+    InterpretInsn(state);
+  }
+  return state->cpu.insn_addr;
+}
 
 constexpr int32_t RegOffset(uint8_t reg) {
   return static_cast<int32_t>(offsetof(ThreadState, cpu.x) + reg * sizeof(uint64_t));
@@ -1222,16 +1237,12 @@ void LiteTranslator::SystemRegister(const SystemRegisterArgs& args) {
 
 void LiteTranslator::ApplyTbi(Register addr) {
   // EL0 Top Byte Ignore: bits 63:56 don't take part in addressing.
+  // Addresses at or above 2^47 are non-canonical on the host: the access
+  // raises a #GP without an address, which the host signal handler turns
+  // into a request to interpret the instruction at its recovery point
+  // (LeaveAtRecovery), so the interpreter raises Linux's SEGV_MAPERR.
   as_.Shlq(addr, int8_t{8});
   as_.Shrq(addr, int8_t{8});
-  // Addresses at or above 2^47 are non-canonical on the host (a #GP, reported
-  // as SI_KERNEL without an address); the interpreter raises Linux's
-  // SEGV_MAPERR for them, so let it run this instruction.
-  Assembler::Label* label = as_.MakeLabel();
-  as_.Movq(as_.r11, addr);
-  as_.Shrq(as_.r11, int8_t{47});
-  as_.Jcc(Condition::kNotZero, *label);
-  interpret_paths_.push_back({label, pc_, cache_});
 }
 
 void LiteTranslator::RecoveryPoint() {
@@ -1294,11 +1305,21 @@ void LiteTranslator::EmitRecoveryCode() {
   }
 
   // A fault at a recovery point lands here: the instruction's state is still
-  // unmodified, so leave with its PC and let the guest signal be delivered.
-  for (const Recovery& recovery : recoveries_) {
-    as_.Bind(recovery.label);
-    EmitCacheWriteback(recovery.cache);
-    as_.Movq(as_.rax, static_cast<int64_t>(recovery.pc));
+  // unmodified, so leave with its PC and let the guest signal be delivered
+  // (or, for a #GP, interpret it first: LeaveAtRecovery).
+  if (!recoveries_.empty()) {
+    Assembler::Label* leave = as_.MakeLabel();
+    for (const Recovery& recovery : recoveries_) {
+      as_.Bind(recovery.label);
+      EmitCacheWriteback(recovery.cache);
+      as_.Movq(as_.rsi, static_cast<int64_t>(recovery.pc));
+      as_.Jmp(*leave);
+    }
+    as_.Bind(leave);
+    as_.Movq(as_.rdi, as_.rbp);
+    as_.Movq(State(offsetof(ThreadState, residence)), kOutsideGeneratedCode);
+    as_.Call(reinterpret_cast<const void*>(&LeaveAtRecovery));
+    as_.Movq(State(offsetof(ThreadState, residence)), kInsideGeneratedCode);
     EmitExitGeneratedCode(&as_, as_.rax);
   }
 }

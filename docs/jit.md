@@ -522,3 +522,33 @@ Second pass on the same profile:
 - Special-value tests against qemu, now host tests `arm64_m3_fp_minmax`,
   `fp_recip` (every FRECPE mantissa step at eleven exponents) and `fp_round`
   (hashes of results and FPSR), agree, translated and interpreted.
+
+### Top Byte Ignore without a range check (2026-10-10)
+
+Every guest data address goes through `ApplyTbi`: clear bits 63:56
+(`shl 8; shr 8`). It used to also check for addresses at or above 2^47
+(`mov; shr 47; jne` to an interpreter call), since those are non-canonical
+on an x86-64 host and the access raises a #GP, which Linux reports as
+SIGSEGV with `SI_KERNEL` and no address, where Linux on Arm reports
+`SEGV_MAPERR` with the address.
+
+Now the access just happens, and the #GP is handled after the fact:
+- `src/arm64/guest_os_primitives/guest_signal_handling.cc` (a copy of the
+  upstream file, with this one change): a SIGSEGV with `SI_KERNEL` in
+  generated code at one of its recovery points doesn't become a guest signal.
+  The handler sends execution to the recovery code with a request to
+  interpret the instruction.
+- The recovery stubs now share a tail calling `LeaveAtRecovery`. On request,
+  it interprets the instruction, and the interpreter raises the fault Linux
+  on Arm would (`PrepareDataAccess`). Otherwise it leaves with the guest
+  signal pending as before.
+- The request is the sentinel `~0` in `cpu.insn_addr`
+  (`interpret_at_recovery.h`). `ThreadState::instrument_data` looked free but
+  isn't: generated code (ours and upstream's `code_gen_lib`) stores 8 bytes
+  to the 1-byte `residence` field, which clobbers it. `thread_local` isn't
+  signal-safe in a dlopen()ed library.
+
+This saves three instructions per memory access and no longer clobbers host
+flags on the address path. `cpu_bench` 0.071 → 0.068–0.070 s; sort 0.025 →
+0.023 s. Test: `faults` section `noncanonical` (load, store, SIMD load at
+2^50, a 0xb4-tagged address and 2^55+8; not in the qemu oracle list).
