@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 
 #include "berberis/base/checks.h"
 #include "berberis/guest_state/guest_state.h"
@@ -463,63 +464,282 @@ bool LiteTranslator::TrySimdTemplate(const SimdArgs& args) {
   }
 }
 
+namespace {
+
+// pshufb masks for LDn/STn (n = selem 2..4), built at translation time and
+// kept for the life of the translation (16-byte aligned for SSE operands).
+uint8_t* NewMasks(size_t count) {
+  void* p = aligned_alloc(16, count * 16);
+  CHECK(p);
+  return static_cast<uint8_t*>(p);
+}
+
+}  // namespace
+
 bool LiteTranslator::TrySimdStruct(const SimdStructArgs& args) {
-  // LD1/ST1 (multiple structures, one register per structure element).
-  if (args.single || args.replicate || args.selem != 1) {
-    return false;
-  }
+  const int32_t ebytes = 1 << args.size_log2;
   const int32_t reg_bytes = args.q ? 16 : 8;
-  const int32_t total = args.rpt * reg_bytes;
-  // Stores: one host store must cover the whole range (8 or 16 bytes, or
-  // two Q registers with AVX); otherwise keep the interpreter's probing.
-  bool avx_pair = args.q && args.rpt == 2 && host_platform::kHasAVX;
-  if (!args.load && !(total <= 16 || avx_pair)) {
-    return false;
-  }
-  LoadReg(as_.rcx, args.rn, true);
-  as_.Movq(as_.rdx, as_.rcx);
-  ApplyTbi(as_.rdx);
-  const XMMRegister regs[4] = {as_.xmm0, as_.xmm1, as_.xmm2, as_.xmm3};
-  if (args.load) {
-    // All loads before any register write: a fault leaves them unchanged.
-    for (int i = 0; i < args.rpt; i++) {
-      RecoveryPoint();
-      Operand mem{.base = as_.rdx, .disp = i * reg_bytes};
-      args.q ? as_.Movdqu(regs[i], mem) : as_.Movq(regs[i], mem);
+  const XMMRegister in[4] = {as_.xmm0, as_.xmm1, as_.xmm2, as_.xmm3};
+  const XMMRegister out[4] = {as_.xmm4, as_.xmm5, as_.xmm6, as_.xmm7};
+
+  if (args.single) {
+    // One lane per register: loads go through GPRs, committed after all of
+    // them; stores only for one element (a single host store).
+    if (!args.load && args.selem != 1) {
+      return false;
     }
-    for (int i = 0; i < args.rpt; i++) {
-      as_.Movdqu(VReg(static_cast<uint8_t>((args.rt + i) % 32)), regs[i]);
+    LoadReg(as_.rcx, args.rn, true);
+    as_.Movq(as_.rdx, as_.rcx);
+    ApplyTbi(as_.rdx);
+    const LiteTranslator::Register gpr[4] = {as_.rax, as_.r8, as_.r9, as_.r10};
+    for (int s = 0; s < args.selem; s++) {
+      Operand mem{.base = as_.rdx, .disp = s * ebytes};
+      uint8_t vt = static_cast<uint8_t>((args.rt + s) % 32);
+      Operand lane = VReg(vt, args.index * ebytes);
+      if (args.load) {
+        RecoveryPoint();
+        switch (ebytes) {
+          case 1:
+            as_.Movzxbl(gpr[s], mem);
+            break;
+          case 2:
+            as_.Movzxwl(gpr[s], mem);
+            break;
+          case 4:
+            as_.Movl(gpr[s], mem);
+            break;
+          default:
+            as_.Movq(gpr[s], mem);
+            break;
+        }
+      } else {
+        switch (ebytes) {
+          case 1:
+            as_.Movzxbl(as_.rax, lane);
+            RecoveryPoint();
+            as_.Movb(mem, as_.rax);
+            break;
+          case 2:
+            as_.Movzxwl(as_.rax, lane);
+            RecoveryPoint();
+            as_.Movw(mem, as_.rax);
+            break;
+          case 4:
+            as_.Movl(as_.rax, lane);
+            RecoveryPoint();
+            as_.Movl(mem, as_.rax);
+            break;
+          default:
+            as_.Movq(as_.rax, lane);
+            RecoveryPoint();
+            as_.Movq(mem, as_.rax);
+            break;
+        }
+      }
+    }
+    if (args.load) {
+      for (int s = 0; s < args.selem; s++) {
+        Operand lane = VReg(static_cast<uint8_t>((args.rt + s) % 32), args.index * ebytes);
+        switch (ebytes) {
+          case 1:
+            as_.Movb(lane, gpr[s]);
+            break;
+          case 2:
+            as_.Movw(lane, gpr[s]);
+            break;
+          case 4:
+            as_.Movl(lane, gpr[s]);
+            break;
+          default:
+            as_.Movq(lane, gpr[s]);
+            break;
+        }
+      }
+    }
+  } else if (args.replicate) {
+    // LD1R: one element into every lane.
+    if (args.selem != 1) {
+      return false;
+    }
+    LoadReg(as_.rcx, args.rn, true);
+    as_.Movq(as_.rdx, as_.rcx);
+    ApplyTbi(as_.rdx);
+    Operand mem{.base = as_.rdx};
+    RecoveryPoint();
+    switch (ebytes) {
+      case 1:
+        as_.Movzxbl(as_.rax, mem);
+        as_.Movq(as_.r8, int64_t{0x0101010101010101});
+        as_.Imulq(as_.rax, as_.r8);
+        break;
+      case 2:
+        as_.Movzxwl(as_.rax, mem);
+        as_.Movq(as_.r8, int64_t{0x0001000100010001});
+        as_.Imulq(as_.rax, as_.r8);
+        break;
+      case 4:
+        as_.Movl(as_.rax, mem);
+        as_.Movq(as_.r8, as_.rax);
+        as_.Shlq(as_.r8, int8_t{32});
+        as_.Orq(as_.rax, as_.r8);
+        break;
+      default:
+        as_.Movq(as_.rax, mem);
+        break;
+    }
+    as_.Movq(as_.xmm0, as_.rax);
+    if (args.q) {
+      as_.Punpcklqdq(as_.xmm0, as_.xmm0);
+    }
+    as_.Movdqu(VReg(args.rt), as_.xmm0);
+  } else if (args.selem == 1) {
+    // LD1/ST1 (multiple registers, no interleaving).
+    const int32_t total = args.rpt * reg_bytes;
+    // Stores: one host store must cover the whole range (8 or 16 bytes, or
+    // two Q registers with AVX); otherwise keep the interpreter's probing.
+    bool avx_pair = args.q && args.rpt == 2 && host_platform::kHasAVX;
+    if (!args.load && !(total <= 16 || avx_pair)) {
+      return false;
+    }
+    LoadReg(as_.rcx, args.rn, true);
+    as_.Movq(as_.rdx, as_.rcx);
+    ApplyTbi(as_.rdx);
+    if (args.load) {
+      // All loads before any register write: a fault leaves them unchanged.
+      for (int i = 0; i < args.rpt; i++) {
+        RecoveryPoint();
+        Operand mem{.base = as_.rdx, .disp = i * reg_bytes};
+        args.q ? as_.Movdqu(in[i], mem) : as_.Movq(in[i], mem);
+      }
+      for (int i = 0; i < args.rpt; i++) {
+        as_.Movdqu(VReg(static_cast<uint8_t>((args.rt + i) % 32)), in[i]);
+      }
+    } else {
+      // One host store: all of it or nothing is written, and the fault
+      // address is the first faulting byte, as for the interpreter.
+      Operand mem{.base = as_.rdx};
+      if (total == 8) {
+        as_.Movq(as_.rax, VReg(args.rt));
+        RecoveryPoint();
+        as_.Movq(mem, as_.rax);
+      } else if (total == 16) {
+        if (args.q) {
+          as_.Movdqu(as_.xmm0, VReg(args.rt));
+        } else {
+          as_.Movq(as_.xmm0, VReg(args.rt));
+          as_.Movq(as_.xmm1, VReg(static_cast<uint8_t>((args.rt + 1) % 32)));
+          as_.Punpcklqdq(as_.xmm0, as_.xmm1);
+        }
+        RecoveryPoint();
+        as_.Movdqu(mem, as_.xmm0);
+      } else {  // two Q registers, AVX
+        as_.Vmovdqu(as_.xmm0, VReg(args.rt));
+        as_.Vmovdqu(as_.xmm1, VReg(static_cast<uint8_t>((args.rt + 1) % 32)));
+        as_.Vinsertf128(as_.ymm0, as_.ymm0, as_.xmm1, int8_t{1});
+        RecoveryPoint();
+        as_.Vmovdqu(mem, as_.ymm0);
+        as_.Vzeroupper();
+      }
     }
   } else {
-    // One host store: all of it or nothing is written, and the fault
-    // address is the first faulting byte, as for the interpreter.
-    Operand mem{.base = as_.rdx};
-    if (total == 8) {
-      as_.Movq(as_.rax, VReg(args.rt));
-      RecoveryPoint();
-      as_.Movq(mem, as_.rax);
-    } else if (total == 16) {
-      if (args.q) {
-        as_.Movdqu(as_.xmm0, VReg(args.rt));
-      } else {
-        as_.Movq(as_.xmm0, VReg(args.rt));
-        as_.Movq(as_.xmm1, VReg(static_cast<uint8_t>((args.rt + 1) % 32)));
-        as_.Punpcklqdq(as_.xmm0, as_.xmm1);
+    // LDn/STn, n = selem (2..4), one register group: element e of member s
+    // is at byte (e * n + s) * ebytes. pshufb moves bytes between the
+    // memory chunks (16 bytes each) and the registers.
+    if (args.rpt != 1) {
+      return false;
+    }
+    const int k = args.selem;
+    const int32_t total = k * reg_bytes;
+    const int chunks = (total + 15) / 16;
+    const int lanes = reg_bytes / ebytes;
+    if (!args.load && !(total <= 16 || (total == 32 && host_platform::kHasAVX))) {
+      return false;
+    }
+    // masks[(s * chunks + j) * 16 + b]: for loads, output register s byte b
+    // from chunk j; for stores, chunk j byte b from register s.
+    uint8_t* masks = NewMasks(k * chunks);
+    for (int s = 0; s < k; s++) {
+      for (int j = 0; j < chunks; j++) {
+        for (int b = 0; b < 16; b++) {
+          uint8_t m = 0x80;  // zero
+          if (args.load) {
+            int e = b / ebytes;
+            if (e < lanes) {
+              int src = (e * k + s) * ebytes + b % ebytes;
+              if (src / 16 == j) {
+                m = static_cast<uint8_t>(src % 16);
+              }
+            }
+          } else {
+            int p = 16 * j + b;
+            if (p < total) {
+              int idx = p / ebytes;
+              if (idx % k == s) {
+                m = static_cast<uint8_t>((idx / k) * ebytes + p % ebytes);
+              }
+            }
+          }
+          masks[(s * chunks + j) * 16 + b] = m;
+        }
       }
-      RecoveryPoint();
-      as_.Movdqu(mem, as_.xmm0);
-    } else {  // two Q registers, AVX
-      as_.Vmovdqu(as_.xmm0, VReg(args.rt));
-      as_.Vmovdqu(as_.xmm1, VReg(static_cast<uint8_t>((args.rt + 1) % 32)));
-      as_.Vinsertf128(as_.ymm0, as_.ymm0, as_.xmm1, int8_t{1});
-      RecoveryPoint();
-      as_.Vmovdqu(mem, as_.ymm0);
-      as_.Vzeroupper();
+    }
+    LoadReg(as_.rcx, args.rn, true);
+    as_.Movq(as_.rdx, as_.rcx);
+    ApplyTbi(as_.rdx);
+    as_.Movq(as_.r11, reinterpret_cast<int64_t>(masks));
+    auto mask = [&](int s, int j) {
+      return Operand{.base = as_.r11, .disp = (s * chunks + j) * 16};
+    };
+    if (args.load) {
+      for (int j = 0; j < chunks; j++) {
+        RecoveryPoint();
+        Operand mem{.base = as_.rdx, .disp = j * 16};
+        16 * (j + 1) <= total ? as_.Movdqu(in[j], mem) : as_.Movq(in[j], mem);
+      }
+      for (int s = 0; s < k; s++) {
+        as_.Pxor(out[s], out[s]);
+        for (int j = 0; j < chunks; j++) {
+          as_.Movdqa(as_.xmm8, in[j]);
+          as_.Pshufb(as_.xmm8, mask(s, j));
+          as_.Por(out[s], as_.xmm8);
+        }
+      }
+      for (int s = 0; s < k; s++) {
+        as_.Movdqu(VReg(static_cast<uint8_t>((args.rt + s) % 32)), out[s]);
+      }
+    } else {
+      for (int s = 0; s < k; s++) {
+        as_.Movdqu(in[s], VReg(static_cast<uint8_t>((args.rt + s) % 32)));
+      }
+      for (int j = 0; j < chunks; j++) {
+        as_.Pxor(out[j], out[j]);
+        for (int s = 0; s < k; s++) {
+          as_.Movdqa(as_.xmm8, in[s]);
+          as_.Pshufb(as_.xmm8, mask(s, j));
+          as_.Por(out[j], as_.xmm8);
+        }
+      }
+      Operand mem{.base = as_.rdx};
+      if (total == 16) {
+        RecoveryPoint();
+        as_.Movdqu(mem, out[0]);
+      } else if (total < 16) {
+        as_.Movq(as_.rax, out[0]);
+        RecoveryPoint();
+        total == 8 ? as_.Movq(mem, as_.rax) : as_.Movl(mem, as_.rax);
+      } else {  // 32 bytes, AVX
+        as_.Vinsertf128(as_.ymm4, as_.ymm4, out[1], int8_t{1});
+        RecoveryPoint();
+        as_.Vmovdqu(mem, as_.ymm4);
+        as_.Vzeroupper();
+      }
     }
   }
   if (args.post_index) {
+    int32_t bytes = args.single || args.replicate ? args.selem * ebytes
+                                                  : args.rpt * args.selem * reg_bytes;
     if (args.rm == kRegZR) {
-      as_.Addq(as_.rcx, total);
+      as_.Addq(as_.rcx, bytes);
     } else {
       LoadReg(as_.rax, args.rm, true);
       as_.Addq(as_.rcx, as_.rax);
