@@ -301,8 +301,13 @@ if(ANDROID)
   bb_arm64_proxy(libandroid SRCS ${BB_NBS_API}/libandroid/proxy/libandroid_trampolines.cc LINK android)
   bb_arm64_proxy(libbinder_ndk SRCS ${BB_NBS_API}/libbinder_ndk/proxy/libbinder_ndk_trampolines.cc
     LINK binder_ndk mediandk)
-  # Not yet: libandroid_runtime (needs frameworks/base headers) and
-  # libcamera2ndk (its struct size checks follow the API 30 headers, the NDK
+  # libandroid_runtime: private, but guest stubs for it exist (Unity uses
+  # it); the one frameworks/base declaration needed comes from a shim header.
+  bb_arm64_proxy(libandroid_runtime
+    SRCS ${BB_NBS_API}/libandroid_runtime/proxy/android_runtime_trampolines.cc
+    INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/device/android_shims)
+  target_link_options(bb_proxy_libandroid_runtime PRIVATE -Wl,-z,undefs)
+  # Not yet: libcamera2ndk (its struct size checks follow the API 30 headers, the NDK
   # has newer ones), and libvulkan (above).
   bb_arm64_proxy(libjnigraphics SRCS ${BB_NBS_API}/libjnigraphics/proxy/libjnigraphics_trampolines.cc
     LINK jnigraphics android)
@@ -321,7 +326,7 @@ if(ANDROID)
   add_custom_target(bb_arm64_device ALL DEPENDS bb_berberis_arm64 bp_libberberis_exec_region
     bb_proxy_libc bb_proxy_libEGL bb_proxy_libGLESv1_CM bb_proxy_libGLESv2 bb_proxy_libGLESv3
     bb_proxy_libOpenMAXAL bb_proxy_libOpenSLES bb_proxy_libaaudio bb_proxy_libamidi
-    bb_proxy_libandroid bb_proxy_libbinder_ndk
+    bb_proxy_libandroid bb_proxy_libandroid_runtime bb_proxy_libbinder_ndk
     bb_proxy_libjnigraphics bb_proxy_libmediandk bb_proxy_libnativehelper bb_proxy_libnativewindow
     bb_proxy_libneuralnetworks bb_proxy_libwebviewchromium_plat_support)
 endif()
