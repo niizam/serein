@@ -150,10 +150,19 @@ class LiteTranslator {
   // Guest registers (kRegZR reads as 0, writes are dropped; kRegSP is SP).
   void LoadReg(Register dst, uint8_t reg, bool sf);
   void StoreReg(uint8_t reg, Register src, bool sf);
+  // Direct use of cached registers (no copies): a host register holding
+  // guest `reg` for reading (its cache slot, or `scratch` loaded with it;
+  // don't modify it), and one to compute a new value of `reg` into (its
+  // slot, or `scratch`), completed by FinishWrite. Read every source before
+  // asking for the destination.
+  Register GetRegForRead(uint8_t reg, Register scratch);
+  Register GetRegForWrite(uint8_t reg, Register scratch);
+  void FinishWrite(uint8_t reg, Register value, bool sf);
 
   // ---- Register cache (docs/jit.md, "Register cache") ----
-  // Guest X registers and SP in callee-saved host registers (rbx, r12-r15:
-  // saved by berberis_RunGeneratedCode, preserved by helper calls), first
+  // Guest X registers and SP in host registers rbx, r12-r15 (callee-saved:
+  // saved by berberis_RunGeneratedCode) and rsi, rdi (caller-saved: helper
+  // calls write back first and reload or forget the cache after), first
   // come first served within a region. ThreadState is brought up to date
   // (dirty slots written back) wherever something else may read it: region
   // exits, helper calls, recovery and slow paths.
@@ -162,8 +171,8 @@ class LiteTranslator {
   // through VMem, which first evicts the register; LoadV/StoreV are the
   // cached whole-register accesses.
   struct RegCache {
-    static constexpr int kSlots = 5;
-    int8_t guest[kSlots] = {-1, -1, -1, -1, -1};  // cached guest register, or -1
+    static constexpr int kSlots = 7;
+    int8_t guest[kSlots] = {-1, -1, -1, -1, -1, -1, -1};  // cached guest register, or -1
     bool dirty[kSlots] = {};
     static constexpr int kVSlots = 7;
     int8_t vguest[kVSlots] = {-1, -1, -1, -1, -1, -1, -1};

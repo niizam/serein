@@ -418,3 +418,30 @@ special-casing. The whole-register paths go through the cache: `LoadV` and
 convert templates and by the FP/SIMD register loads and stores (scalar
 `LDR`/`STR`, pairs, `LDR`/`STR q`). `cpu_bench` fp 0.046 → 0.033 s, total
 0.095 s (2.4× native x86-64).
+
+### Direct use of cached registers, more slots, register-only V moves (2026-10-09)
+
+- **Templates use cached registers in place.** `GetRegForRead` returns a
+  guest register's cache slot (or a scratch register loaded with it),
+  `GetRegForWrite` the slot to compute a result in, `FinishWrite` completes
+  the write (zero-extending 32-bit results, marking the slot dirty). ADR/ADRP,
+  ADD/SUB (immediate, shifted, extended), the logical operations (with MOV
+  aliases special-cased), MOVZ/MOVN/MOVK, UBFM/SBFM and loads/stores no
+  longer copy operands through scratch registers. Addresses are formed with
+  `LEA` (scaled index for `[Xn, Xm, LSL #s]`), and loads go straight into the
+  destination's slot (a faulting load writes nothing). A load into its own
+  base register with writeback takes the writeback from a copy of the old
+  base, as the interpreter and qemu do (found by the `ldst_gp` fuzzer).
+- **Seven GPR slots**: rbx, r12–r15 and the caller-saved rsi, rdi (every
+  helper call writes the cache back first and reloads or forgets it after).
+- **Bitfield aliases** (LSL/LSR/ASR, UBFX/SBFX, UBFIZ/SBFIZ, UXT*/SXT*) are a
+  left shift and a right shift on the register width (`a = ds-1-imms`;
+  `b = a + immr` for extracts, `immr-1-imms` for inserts), instead of the
+  generic rotate-and-mask sequence.
+- **V moves without memory**: scalar `DUP` (lane to scalar), `UMOV`, `FMOV`
+  (register, immediate, to/from general registers) and the structure
+  loads/stores use `LoadV`/`StoreV`, so they no longer evict cached V
+  registers to ThreadState.
+
+`cpu_bench`: 0.094 → 0.080 s (lz+crc 0.024, sort 0.031, fp 0.024): **2.0×
+native x86-64**, the M8 exit target for `cpu_bench`.

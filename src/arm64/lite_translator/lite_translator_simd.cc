@@ -279,19 +279,22 @@ bool LiteTranslator::TrySimdCopy(const SimdArgs& args) {
   const int32_t esize = 1 << args.size;
   switch (args.op) {
     case VecOp::kUmov: {  // rd: W (zero-extended) or X
-      Operand lane = VMem(args.rn, args.imm * esize);
+      LoadV(as_.xmm0, args.rn);
+      if (args.imm) {
+        as_.Psrldq(as_.xmm0, static_cast<int8_t>(args.imm * esize));
+      }
+      as_.Movq(as_.rcx, as_.xmm0);
       switch (args.size) {
         case 0:
-          as_.Movzxbl(as_.rcx, lane);
+          as_.Movzxbl(as_.rcx, as_.rcx);
           break;
         case 1:
-          as_.Movzxwl(as_.rcx, lane);
+          as_.Movzxwl(as_.rcx, as_.rcx);
           break;
         case 2:
-          as_.Movl(as_.rcx, lane);
+          as_.Movl(as_.rcx, as_.rcx);
           break;
         default:
-          as_.Movq(as_.rcx, lane);
           break;
       }
       StoreReg(args.rd, as_.rcx, true);
@@ -363,23 +366,22 @@ bool LiteTranslator::TrySimdCopy(const SimdArgs& args) {
       return true;
     case VecOp::kDupElement:
       if (args.scalar) {  // MOV Vd<size>, Vn.T[index]: the rest of Vd is zeroed
-        Operand lane = VMem(args.rn, args.imm * esize);
-        switch (args.size) {
-          case 0:
-            as_.Movzxbl(as_.rcx, lane);
-            break;
-          case 1:
-            as_.Movzxwl(as_.rcx, lane);
-            break;
-          case 2:
-            as_.Movl(as_.rcx, lane);
-            break;
-          default:
-            as_.Movq(as_.rcx, lane);
-            break;
+        LoadV(as_.xmm0, args.rn);
+        if (args.imm) {
+          as_.Psrldq(as_.xmm0, static_cast<int8_t>(args.imm * esize));
         }
-        as_.Movq(VMem(args.rd), as_.rcx);
-        as_.Movq(VMem(args.rd, 8), 0);
+        if (args.size == 3) {
+          as_.Movq(as_.xmm0, as_.xmm0);
+        } else {
+          as_.Movd(as_.rcx, as_.xmm0);
+          if (args.size == 0) {
+            as_.Movzxbl(as_.rcx, as_.rcx);
+          } else if (args.size == 1) {
+            as_.Movzxwl(as_.rcx, as_.rcx);
+          }
+          as_.Movd(as_.xmm0, as_.rcx);
+        }
+        StoreV(args.rd, as_.xmm0);
         return true;
       }
       if (args.size < 2) {
@@ -459,48 +461,56 @@ bool LiteTranslator::TrySimdTemplate(const SimdArgs& args) {
       StoreVResult(as_.xmm0, args);
       return true;
     case VecOp::kFmovReg:  // the rest of Vd is zeroed
-      if (args.size == 2) {
-        as_.Movl(as_.rcx, VMem(args.rn));
-      } else if (args.size == 3) {
-        as_.Movq(as_.rcx, VMem(args.rn));
-      } else {
+      if (args.size != 2 && args.size != 3) {
         return false;
       }
-      as_.Movq(VMem(args.rd), as_.rcx);
-      as_.Movq(VMem(args.rd, 8), 0);
+      LoadV(as_.xmm0, args.rn);
+      if (args.size == 2) {
+        as_.Movd(as_.rcx, as_.xmm0);
+        as_.Movd(as_.xmm0, as_.rcx);  // zeroes the rest
+      } else {
+        as_.Movq(as_.xmm0, as_.xmm0);
+      }
+      StoreV(args.rd, as_.xmm0);
       return true;
     case VecOp::kFmovImm:
       as_.Movq(as_.rcx, static_cast<int64_t>(args.imm64));
-      as_.Movq(VMem(args.rd), as_.rcx);
-      as_.Movq(VMem(args.rd, 8), 0);
+      as_.Movq(as_.xmm0, as_.rcx);
+      StoreV(args.rd, as_.xmm0);
       return true;
     case VecOp::kFmovToGeneral:
-      if (args.size == 2) {
-        as_.Movl(as_.rcx, VMem(args.rn));
-        StoreReg(args.rd, as_.rcx, false);
-      } else if (args.size == 3) {
-        as_.Movq(as_.rcx, VMem(args.rn, args.imm ? 8 : 0));
-        StoreReg(args.rd, as_.rcx, true);
-      } else {
+      if (args.size != 2 && args.size != 3) {
         return false;
+      }
+      LoadV(as_.xmm0, args.rn);
+      if (args.size == 2) {
+        as_.Movd(as_.rcx, as_.xmm0);
+        StoreReg(args.rd, as_.rcx, false);
+      } else {
+        if (args.imm) {
+          as_.Psrldq(as_.xmm0, int8_t{8});
+        }
+        as_.Movq(as_.rcx, as_.xmm0);
+        StoreReg(args.rd, as_.rcx, true);
       }
       return true;
     case VecOp::kFmovFromGeneral:
       if (args.size == 2) {
         LoadReg(as_.rcx, args.rn, false);
-        as_.Movq(VMem(args.rd), as_.rcx);
-        as_.Movq(VMem(args.rd, 8), 0);
+        as_.Movd(as_.xmm0, as_.rcx);  // zeroes the rest
       } else if (args.size == 3) {
         LoadReg(as_.rcx, args.rn, true);
         if (args.imm) {  // to V.D[1], keeping the low half
-          as_.Movq(VMem(args.rd, 8), as_.rcx);
+          LoadV(as_.xmm0, args.rd);
+          as_.Movq(as_.xmm1, as_.rcx);
+          as_.Punpcklqdq(as_.xmm0, as_.xmm1);
         } else {
-          as_.Movq(VMem(args.rd), as_.rcx);
-          as_.Movq(VMem(args.rd, 8), 0);
+          as_.Movq(as_.xmm0, as_.rcx);
         }
       } else {
         return false;
       }
+      StoreV(args.rd, as_.xmm0);
       return true;
     case VecOp::kFabs:
     case VecOp::kFneg: {
@@ -671,7 +681,7 @@ bool LiteTranslator::TrySimdStruct(const SimdStructArgs& args) {
         args.q ? as_.Movdqu(in[i], mem) : as_.Movq(in[i], mem);
       }
       for (int i = 0; i < args.rpt; i++) {
-        as_.Movdqu(VMem(static_cast<uint8_t>((args.rt + i) % 32)), in[i]);
+        StoreV(static_cast<uint8_t>((args.rt + i) % 32), in[i]);
       }
     } else {
       // One host store: all of it or nothing is written, and the fault
@@ -685,15 +695,15 @@ bool LiteTranslator::TrySimdStruct(const SimdStructArgs& args) {
         if (args.q) {
           LoadV(as_.xmm0, args.rt);
         } else {
-          as_.Movq(as_.xmm0, VMem(args.rt));
-          as_.Movq(as_.xmm1, VMem(static_cast<uint8_t>((args.rt + 1) % 32)));
+          LoadV(as_.xmm0, args.rt);
+          LoadV(as_.xmm1, static_cast<uint8_t>((args.rt + 1) % 32));
           as_.Punpcklqdq(as_.xmm0, as_.xmm1);
         }
         RecoveryPoint();
         as_.Movdqu(mem, as_.xmm0);
       } else {  // two Q registers, AVX
-        as_.Vmovdqu(as_.xmm0, VMem(args.rt));
-        as_.Vmovdqu(as_.xmm1, VMem(static_cast<uint8_t>((args.rt + 1) % 32)));
+        LoadV(as_.xmm0, args.rt);
+        LoadV(as_.xmm1, static_cast<uint8_t>((args.rt + 1) % 32));
         as_.Vinsertf128(as_.ymm0, as_.ymm0, as_.xmm1, int8_t{1});
         RecoveryPoint();
         as_.Vmovdqu(mem, as_.ymm0);
@@ -764,11 +774,11 @@ bool LiteTranslator::TrySimdStruct(const SimdStructArgs& args) {
         }
       }
       for (int s = 0; s < k; s++) {
-        as_.Movdqu(VMem(static_cast<uint8_t>((args.rt + s) % 32)), out[s]);
+        StoreV(static_cast<uint8_t>((args.rt + s) % 32), out[s]);
       }
     } else {
       for (int s = 0; s < k; s++) {
-        as_.Movdqu(in[s], VMem(static_cast<uint8_t>((args.rt + s) % 32)));
+        LoadV(in[s], static_cast<uint8_t>((args.rt + s) % 32));
       }
       for (int j = 0; j < chunks; j++) {
         as_.Pxor(out[j], out[j]);

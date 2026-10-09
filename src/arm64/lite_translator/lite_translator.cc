@@ -172,8 +172,10 @@ void LiteTranslator::BranchOut(Condition cond, GuestAddr target) {
 // ---- Registers ----
 
 LiteTranslator::Register LiteTranslator::CacheReg(int slot) {
-  static constexpr Register kRegs[RegCache::kSlots] = {
-      Assembler::rbx, Assembler::r12, Assembler::r13, Assembler::r14, Assembler::r15};
+  static constexpr Register kRegs[RegCache::kSlots] = {Assembler::rbx, Assembler::r12,
+                                                       Assembler::r13, Assembler::r14,
+                                                       Assembler::r15, Assembler::rsi,
+                                                       Assembler::rdi};
   return kRegs[slot];
 }
 
@@ -300,6 +302,43 @@ void LiteTranslator::BindResume(Assembler::Label* resume) {
       path.resume_cache = cache_;
     }
   }
+}
+
+LiteTranslator::Register LiteTranslator::GetRegForRead(uint8_t reg, Register scratch) {
+  if (reg == kRegZR) {
+    as_.Movl(scratch, 0);
+    return scratch;
+  }
+  if (int slot = CacheSlot(reg, /*load=*/true); slot >= 0) {
+    return CacheReg(slot);
+  }
+  as_.Movq(scratch, State(reg == kRegSP ? kSpOffset : RegOffset(reg)));
+  return scratch;
+}
+
+LiteTranslator::Register LiteTranslator::GetRegForWrite(uint8_t reg, Register scratch) {
+  if (reg != kRegZR) {
+    if (int slot = CacheSlot(reg, /*load=*/false); slot >= 0) {
+      return CacheReg(slot);
+    }
+  }
+  return scratch;
+}
+
+void LiteTranslator::FinishWrite(uint8_t reg, Register value, bool sf) {
+  if (reg == kRegZR) {
+    return;
+  }
+  for (int slot = 0; slot < RegCache::kSlots; slot++) {
+    if (cache_.guest[slot] == reg && CacheReg(slot) == value) {
+      if (!sf) {
+        as_.Movl(value, value);  // 32-bit writes zero the upper half
+      }
+      cache_.dirty[slot] = true;
+      return;
+    }
+  }
+  StoreReg(reg, value, sf);
 }
 
 void LiteTranslator::LoadReg(Register dst, uint8_t reg, bool sf) {
@@ -463,94 +502,168 @@ void LiteTranslator::EmitAddSub(bool sf, bool sub, bool set_flags, Register dst,
 
 void LiteTranslator::PcRel(const PcRelArgs& args) {
   uint64_t base = args.page ? (pc_ & ~uint64_t{0xfff}) : pc_;
-  as_.Movq(as_.rcx, static_cast<int64_t>(base + args.offset));
-  StoreReg(args.rd, as_.rcx, true);
+  Register dst = GetRegForWrite(args.rd, as_.rcx);
+  as_.Movq(dst, static_cast<int64_t>(base + args.offset));
+  FinishWrite(args.rd, dst, true);
 }
 
 void LiteTranslator::AddSubImm(const AddSubImmArgs& args) {
-  LoadReg(as_.rcx, args.rn, args.sf);
+  Register src = GetRegForRead(args.rn, as_.rcx);
+  Register dst = GetRegForWrite(args.rd, as_.rcx);
+  if (dst != src) {
+    args.sf ? as_.Movq(dst, src) : as_.Movl(dst, src);
+  }
   auto imm = static_cast<int32_t>(args.imm);  // at most 0xfff000
   if (args.sub) {
-    args.sf ? as_.Subq(as_.rcx, imm) : as_.Subl(as_.rcx, imm);
+    args.sf ? as_.Subq(dst, imm) : as_.Subl(dst, imm);
   } else {
-    args.sf ? as_.Addq(as_.rcx, imm) : as_.Addl(as_.rcx, imm);
+    args.sf ? as_.Addq(dst, imm) : as_.Addl(dst, imm);
   }
   if (args.set_flags) {
     StoreFlags(args.sub);
   }
-  StoreReg(args.rd, as_.rcx, args.sf);
+  FinishWrite(args.rd, dst, args.sf);
 }
 
 void LiteTranslator::LogicalImm(const LogicalImmArgs& args) {
-  LoadReg(as_.rcx, args.rn, args.sf);
-  as_.Movq(as_.rdx, static_cast<int64_t>(args.imm));
+  uint64_t imm = args.sf ? args.imm : static_cast<uint32_t>(args.imm);
+  if (args.op == LogicalOp::kOrr && args.rn == kRegZR) {  // MOV (bitmask immediate)
+    Register dst = GetRegForWrite(args.rd, as_.rcx);
+    as_.Movq(dst, static_cast<int64_t>(imm));
+    FinishWrite(args.rd, dst, args.sf);
+    return;
+  }
+  Register src = GetRegForRead(args.rn, as_.rcx);
+  Register dst = GetRegForWrite(args.rd, as_.rcx);
+  if (dst != src) {
+    args.sf ? as_.Movq(dst, src) : as_.Movl(dst, src);
+  }
+  // 32-bit forms use 32-bit x86 ops (N from bit 31). Immediates that fit a
+  // sign-extended imm32 are used directly.
+  bool imm32 = !args.sf || static_cast<int64_t>(imm) == static_cast<int32_t>(imm);
+  Register operand = as_.rdx;
+  if (!imm32) {
+    as_.Movq(as_.rdx, static_cast<int64_t>(imm));
+  }
+  auto i32 = static_cast<int32_t>(imm);
   switch (args.op) {
     case LogicalOp::kAnd:
     case LogicalOp::kAnds:
-      as_.Andq(as_.rcx, as_.rdx);
+      imm32 ? (args.sf ? as_.Andq(dst, i32) : as_.Andl(dst, i32)) : as_.Andq(dst, operand);
       break;
     case LogicalOp::kOrr:
-      as_.Orq(as_.rcx, as_.rdx);
+      imm32 ? (args.sf ? as_.Orq(dst, i32) : as_.Orl(dst, i32)) : as_.Orq(dst, operand);
       break;
     case LogicalOp::kEor:
-      as_.Xorq(as_.rcx, as_.rdx);
+      imm32 ? (args.sf ? as_.Xorq(dst, i32) : as_.Xorl(dst, i32)) : as_.Xorq(dst, operand);
       break;
   }
   if (args.op == LogicalOp::kAnds) {
-    if (!args.sf) {
-      as_.Testl(as_.rcx, as_.rcx);  // N from bit 31
-    }
-    StoreFlags(false);  // AND/TEST clear CF and OF: C = V = 0
+    StoreFlags(false);  // AND clears CF and OF: C = V = 0
   }
-  StoreReg(args.rd, as_.rcx, args.sf);
+  FinishWrite(args.rd, dst, args.sf);
 }
 
 void LiteTranslator::LogicalShifted(const LogicalShiftedArgs& args) {
-  LoadReg(as_.rcx, args.rn, args.sf);
-  LoadReg(as_.rdx, args.rm, args.sf);
-  ShiftReg(as_.rdx, args.sf, args.shift, args.amount);
-  if (args.invert) {
-    args.sf ? as_.Notq(as_.rdx) : as_.Notl(as_.rdx);
+  bool plain = args.amount == 0 && !args.invert;
+  if (plain && args.op == LogicalOp::kOrr && args.rn == kRegZR) {  // MOV (register)
+    Register src = GetRegForRead(args.rm, as_.rcx);
+    Register dst = GetRegForWrite(args.rd, as_.rcx);
+    if (dst != src) {
+      args.sf ? as_.Movq(dst, src) : as_.Movl(dst, src);
+    }
+    FinishWrite(args.rd, dst, args.sf);
+    return;
+  }
+  Register src1 = GetRegForRead(args.rn, as_.rcx);
+  Register src2 = GetRegForRead(args.rm, as_.rdx);
+  if (!plain) {
+    if (src2 != as_.rdx) {
+      as_.Movq(as_.rdx, src2);
+      src2 = as_.rdx;
+    }
+    ShiftReg(as_.rdx, args.sf, args.shift, args.amount);
+    if (args.invert) {
+      args.sf ? as_.Notq(as_.rdx) : as_.Notl(as_.rdx);
+    }
+  }
+  Register dst = GetRegForWrite(args.rd, as_.rcx);
+  if (dst == src2 && dst != src1) {
+    as_.Movq(as_.rdx, src2);
+    src2 = as_.rdx;
+  }
+  if (dst != src1) {
+    args.sf ? as_.Movq(dst, src1) : as_.Movl(dst, src1);
   }
   switch (args.op) {
     case LogicalOp::kAnd:
     case LogicalOp::kAnds:
-      args.sf ? as_.Andq(as_.rcx, as_.rdx) : as_.Andl(as_.rcx, as_.rdx);
+      args.sf ? as_.Andq(dst, src2) : as_.Andl(dst, src2);
       break;
     case LogicalOp::kOrr:
-      args.sf ? as_.Orq(as_.rcx, as_.rdx) : as_.Orl(as_.rcx, as_.rdx);
+      args.sf ? as_.Orq(dst, src2) : as_.Orl(dst, src2);
       break;
     case LogicalOp::kEor:
-      args.sf ? as_.Xorq(as_.rcx, as_.rdx) : as_.Xorl(as_.rcx, as_.rdx);
+      args.sf ? as_.Xorq(dst, src2) : as_.Xorl(dst, src2);
       break;
   }
   if (args.op == LogicalOp::kAnds) {
     StoreFlags(false);
   }
-  StoreReg(args.rd, as_.rcx, args.sf);
+  FinishWrite(args.rd, dst, args.sf);
 }
 
 void LiteTranslator::MoveWide(const MoveWideArgs& args) {
   uint64_t imm = uint64_t{args.imm16} << args.shift;
-  switch (args.op) {
-    case MoveWideOp::kMovN:
-      as_.Movq(as_.rcx, static_cast<int64_t>(~imm));
-      break;
-    case MoveWideOp::kMovZ:
-      as_.Movq(as_.rcx, static_cast<int64_t>(imm));
-      break;
-    case MoveWideOp::kMovK:
-      LoadReg(as_.rcx, args.rd, true);
-      as_.Movq(as_.rdx, static_cast<int64_t>(~(uint64_t{0xffff} << args.shift)));
-      as_.Andq(as_.rcx, as_.rdx);
+  if (args.op == MoveWideOp::kMovK) {
+    Register src = GetRegForRead(args.rd, as_.rcx);
+    Register dst = GetRegForWrite(args.rd, as_.rcx);
+    if (dst != src) {
+      as_.Movq(dst, src);
+    }
+    as_.Movq(as_.rdx, static_cast<int64_t>(~(uint64_t{0xffff} << args.shift)));
+    as_.Andq(dst, as_.rdx);
+    if (imm) {
       as_.Movq(as_.rdx, static_cast<int64_t>(imm));
-      as_.Orq(as_.rcx, as_.rdx);
-      break;
+      as_.Orq(dst, as_.rdx);
+    }
+    FinishWrite(args.rd, dst, args.sf);
+    return;
   }
-  StoreReg(args.rd, as_.rcx, args.sf);
+  Register dst = GetRegForWrite(args.rd, as_.rcx);
+  as_.Movq(dst, static_cast<int64_t>(args.op == MoveWideOp::kMovN ? ~imm : imm));
+  FinishWrite(args.rd, dst, args.sf);
 }
 
 void LiteTranslator::Bitfield(const BitfieldArgs& args) {
+  if (args.op != BitfieldOp::kBfm) {
+    // UBFM/SBFM and their aliases (LSL, LSR, ASR, UBFX, SBFX, UBFIZ, SBFIZ,
+    // UXT*, SXT*) as one left shift by a and one right shift by b (arithmetic
+    // for SBFM) on the register width:
+    //   imms >= immr (extract): a = ds - 1 - imms, b = a + immr
+    //   imms <  immr (insert):  a = ds - 1 - imms, b = immr - 1 - imms
+    const unsigned ds = args.sf ? 64 : 32;
+    const unsigned a = ds - 1 - args.imms;
+    const unsigned b = args.imms >= args.immr ? a + args.immr : args.immr - 1 - args.imms;
+    Register src = GetRegForRead(args.rn, as_.rcx);
+    Register dst = GetRegForWrite(args.rd, as_.rcx);
+    if (dst != src) {
+      args.sf ? as_.Movq(dst, src) : as_.Movl(dst, src);
+    }
+    if (a) {
+      args.sf ? as_.Shlq(dst, static_cast<int8_t>(a)) : as_.Shll(dst, static_cast<int8_t>(a));
+    }
+    if (b) {
+      auto bb = static_cast<int8_t>(b);
+      if (args.op == BitfieldOp::kSbfm) {
+        args.sf ? as_.Sarq(dst, bb) : as_.Sarl(dst, bb);
+      } else {
+        args.sf ? as_.Shrq(dst, bb) : as_.Shrl(dst, bb);
+      }
+    }
+    FinishWrite(args.rd, dst, args.sf);
+    return;
+  }
   // bot = (dst & ~wmask) | (ROR(src, immr) & wmask)
   // result = (top & ~tmask) | (bot & tmask)
   LoadReg(as_.rcx, args.rn, args.sf);
@@ -599,19 +712,40 @@ void LiteTranslator::Extract(const ExtractArgs& args) {
 }
 
 void LiteTranslator::AddSubShifted(const AddSubShiftedArgs& args) {
-  LoadReg(as_.rcx, args.rn, args.sf);
-  LoadReg(as_.rdx, args.rm, args.sf);
-  ShiftReg(as_.rdx, args.sf, args.shift, args.amount);
-  EmitAddSub(args.sf, args.sub, args.set_flags, as_.rcx, as_.rdx);
-  StoreReg(args.rd, as_.rcx, args.sf);
+  Register src1 = GetRegForRead(args.rn, as_.rcx);
+  Register src2 = GetRegForRead(args.rm, as_.rdx);
+  if (args.amount) {
+    if (src2 != as_.rdx) {
+      as_.Movq(as_.rdx, src2);
+      src2 = as_.rdx;
+    }
+    ShiftReg(as_.rdx, args.sf, args.shift, args.amount);
+  }
+  Register dst = GetRegForWrite(args.rd, as_.rcx);
+  if (dst == src2 && dst != src1) {
+    as_.Movq(as_.rdx, src2);
+    src2 = as_.rdx;
+  }
+  if (dst != src1) {
+    args.sf ? as_.Movq(dst, src1) : as_.Movl(dst, src1);
+  }
+  EmitAddSub(args.sf, args.sub, args.set_flags, dst, src2);
+  FinishWrite(args.rd, dst, args.sf);
 }
 
 void LiteTranslator::AddSubExtended(const AddSubExtendedArgs& args) {
-  LoadReg(as_.rcx, args.rn, args.sf);
-  LoadReg(as_.rdx, args.rm, true);
+  Register src1 = GetRegForRead(args.rn, as_.rcx);
+  Register src2 = GetRegForRead(args.rm, as_.rdx);
+  if (src2 != as_.rdx) {
+    as_.Movq(as_.rdx, src2);
+  }
   ExtendReg(as_.rdx, args.ext, args.shift);
-  EmitAddSub(args.sf, args.sub, args.set_flags, as_.rcx, as_.rdx);
-  StoreReg(args.rd, as_.rcx, args.sf);
+  Register dst = GetRegForWrite(args.rd, as_.rcx);
+  if (dst != src1) {
+    args.sf ? as_.Movq(dst, src1) : as_.Movl(dst, src1);
+  }
+  EmitAddSub(args.sf, args.sub, args.set_flags, dst, as_.rdx);
+  FinishWrite(args.rd, dst, args.sf);
 }
 
 void LiteTranslator::AddSubCarry(const AddSubCarryArgs& args) {
@@ -1073,54 +1207,62 @@ bool LiteTranslator::EmitMemAccess(MemOp op, uint8_t size_log2, uint8_t rt, Regi
   switch (op) {
     case MemOp::kPrefetch:
       return true;
-    case MemOp::kStore:
-      LoadReg(as_.rax, rt, true);
+    case MemOp::kStore: {
+      Register value = GetRegForRead(rt, as_.rax);
       RecoveryPoint();
       switch (size) {
         case 1:
-          as_.Movb(mem, as_.rax);
+          as_.Movb(mem, value);
           break;
         case 2:
-          as_.Movw(mem, as_.rax);
+          as_.Movw(mem, value);
           break;
         case 4:
-          as_.Movl(mem, as_.rax);
+          as_.Movl(mem, value);
           break;
         default:
-          as_.Movq(mem, as_.rax);
+          as_.Movq(mem, value);
           break;
       }
       return true;
-    case MemOp::kLoad:
+    }
+    case MemOp::kLoad: {
+      // Straight into the destination: a faulting load writes nothing.
+      Register dst = GetRegForWrite(rt, as_.rax);
       RecoveryPoint();
       switch (size) {
         case 1:
-          as_.Movzxbl(as_.rax, mem);
+          as_.Movzxbl(dst, mem);
           break;
         case 2:
-          as_.Movzxwl(as_.rax, mem);
+          as_.Movzxwl(dst, mem);
           break;
         case 4:
-          as_.Movl(as_.rax, mem);
+          as_.Movl(dst, mem);
           break;
         default:
-          as_.Movq(as_.rax, mem);
+          as_.Movq(dst, mem);
           break;
       }
-      StoreReg(rt, as_.rax, true);
+      FinishWrite(rt, dst, true);
       return true;
-    case MemOp::kLoadSigned32:
+    }
+    case MemOp::kLoadSigned32: {
+      Register dst = GetRegForWrite(rt, as_.rax);
       RecoveryPoint();
-      size == 1 ? as_.Movsxbl(as_.rax, mem) : as_.Movsxwl(as_.rax, mem);
-      StoreReg(rt, as_.rax, false);
+      size == 1 ? as_.Movsxbl(dst, mem) : as_.Movsxwl(dst, mem);
+      FinishWrite(rt, dst, false);
       return true;
-    case MemOp::kLoadSigned64:
+    }
+    case MemOp::kLoadSigned64: {
+      Register dst = GetRegForWrite(rt, as_.rax);
       RecoveryPoint();
-      size == 1   ? as_.Movsxbq(as_.rax, mem)
-      : size == 2 ? as_.Movsxwq(as_.rax, mem)
-                  : as_.Movsxlq(as_.rax, mem);
-      StoreReg(rt, as_.rax, true);
+      size == 1   ? as_.Movsxbq(dst, mem)
+      : size == 2 ? as_.Movsxwq(dst, mem)
+                  : as_.Movsxlq(dst, mem);
+      FinishWrite(rt, dst, true);
       return true;
+    }
     case MemOp::kLoadFp:
       RecoveryPoint();
       if (size == 16) {
@@ -1186,18 +1328,27 @@ void LiteTranslator::LoadStoreImm(const LoadStoreImmArgs& args) {
   if (args.op == MemOp::kPrefetch) {
     return;
   }
-  LoadReg(as_.rcx, args.rn, true);
-  as_.Movq(as_.rdx, as_.rcx);
-  if (args.mode != IndexMode::kPostIndex && args.offset) {
-    as_.Addq(as_.rdx, static_cast<int32_t>(args.offset));
+  Register base = GetRegForRead(args.rn, as_.rcx);
+  auto offset = static_cast<int32_t>(args.offset);
+  if (args.mode != IndexMode::kPostIndex && offset) {
+    as_.Leaq(as_.rdx, {.base = base, .disp = offset});
+  } else {
+    as_.Movq(as_.rdx, base);
   }
   if (args.rn != kRegSP) {  // SP is never tagged (docs/jit.md)
     ApplyTbi(as_.rdx);
   }
+  if (args.mode != IndexMode::kOffset && args.rt == args.rn && base != as_.rcx) {
+    // A load into the base register (CONSTRAINED UNPREDICTABLE): as the
+    // interpreter and qemu, the writeback wins, from the old base.
+    as_.Movq(as_.rcx, base);
+    base = as_.rcx;
+  }
   EmitMemAccess(args.op, args.size_log2, args.rt, as_.rdx);
   if (args.mode != IndexMode::kOffset) {
-    as_.Addq(as_.rcx, static_cast<int32_t>(args.offset));
-    StoreReg(args.rn, as_.rcx, true);
+    Register wb = GetRegForWrite(args.rn, as_.rcx);
+    as_.Leaq(wb, {.base = base, .disp = offset});
+    FinishWrite(args.rn, wb, true);
   }
 }
 
@@ -1205,10 +1356,19 @@ void LiteTranslator::LoadStoreReg(const LoadStoreRegArgs& args) {
   if (args.op == MemOp::kPrefetch) {
     return;
   }
-  LoadReg(as_.rdx, args.rm, true);
-  ExtendReg(as_.rdx, args.ext, args.shift);
-  LoadReg(as_.rcx, args.rn, true);
-  as_.Addq(as_.rdx, as_.rcx);
+  Register base = GetRegForRead(args.rn, as_.rcx);
+  Register index = GetRegForRead(args.rm, as_.rdx);
+  if ((args.ext == Extend::kUXTX || args.ext == Extend::kSXTX) && args.shift <= 3) {
+    as_.Leaq(as_.rdx, {.base = base,
+                       .index = index,
+                       .scale = static_cast<Assembler::ScaleFactor>(args.shift)});
+  } else {
+    if (index != as_.rdx) {
+      as_.Movq(as_.rdx, index);
+    }
+    ExtendReg(as_.rdx, args.ext, args.shift);
+    as_.Addq(as_.rdx, base);
+  }
   ApplyTbi(as_.rdx);
   EmitMemAccess(args.op, args.size_log2, args.rt, as_.rdx);
 }
