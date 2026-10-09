@@ -43,6 +43,11 @@ enum class Rounding : uint8_t { kTieEven, kPosInf, kNegInf, kZero, kTieAway, kOd
 struct Env {
   uint32_t fpcr;
   uint32_t flags = 0;  // FPSR bits raised by the operations
+  // FPSR.IXC is already set (it's sticky): inexact results needn't be
+  // detected, which lets the host fast path skip its MXCSR round trip.
+  bool ixc_set = false;
+  // Host fast path: MXCSR state checked once per instruction (-1: not yet).
+  int8_t host_mxcsr_default = -1;
 
   Rounding FpcrRounding() const { return static_cast<Rounding>((fpcr >> kFpcrRModeShift) & 3); }
 };

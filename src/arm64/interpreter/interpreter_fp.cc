@@ -158,7 +158,7 @@ void Interpreter::SimdFp(const SimdArgs& args) {
   const U128 n = cpu_.v[args.rn];
   const U128 m = cpu_.v[args.rm];
   const U128 d = cpu_.v[args.rd];
-  fp::Env env{cpu_.cached_fpcr};
+  fp::Env env{cpu_.cached_fpcr, 0, (cpu_.emulated_fpsr & fp::kFpsrIxc) != 0};
   U128 result = 0;
 
   switch (args.op) {

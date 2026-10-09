@@ -332,7 +332,8 @@ __asm__(
     "msr nzcv, x0\n"
     "ldr x0, [x30, #272]\n"
     "msr fpcr, x0\n"
-    "msr fpsr, xzr\n"
+    "ldr x0, [x30, #264]\n"
+    "msr fpsr, x0\n"
     "ldr x0, [x30, #248]\n"
     "mov sp, x0\n"
     "ldp x0, x1, [x30, #0]\n"
@@ -668,7 +669,7 @@ static void random_state_partial(int memory) {
   g_in.sp = WINDOW + 0x800 + (rnd_below(64) << 4) - 0x200;
   g_in.nzcv = rnd() & 0xf0000000;
   g_in.fpcr = rnd_below(2) ? 0 : kFpcrValues[rnd_below(sizeof(kFpcrValues) / sizeof(kFpcrValues[0]))];
-  g_in.fpsr = 0;
+  g_in.fpsr = rnd_below(2) ? 0x10 : 0;  // IXC: enables the host-FP fast paths
 }
 
 static void random_state(int memory) {
@@ -678,7 +679,7 @@ static void random_state(int memory) {
   g_in.sp = WINDOW + 0x800 + (rnd_below(64) << 4) - 0x200;
   g_in.nzcv = rnd() & 0xf0000000;
   g_in.fpcr = rnd_below(2) ? 0 : kFpcrValues[rnd_below(sizeof(kFpcrValues) / sizeof(kFpcrValues[0]))];
-  g_in.fpsr = 0;
+  g_in.fpsr = rnd_below(2) ? 0x10 : 0;  // IXC: enables the host-FP fast paths
   for (int i = 0; i < 64; i++) {
     g_in.v[i] = random_lane64();
   }

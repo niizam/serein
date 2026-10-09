@@ -78,6 +78,25 @@ class LiteTranslator {
  private:
   void Fail();
 
+  // SIMD&FP templates (lite_translator_simd.cc). Return false, without
+  // emitting anything, for forms without one.
+  bool TrySimdTemplate(const SimdArgs& args);
+  bool TrySimdFpArith(const SimdArgs& args);
+  bool TrySimdCopy(const SimdArgs& args);
+  bool TrySimdStruct(const SimdStructArgs& args);
+  // Branches to an out-of-line interpreter call for this instruction if the
+  // host can't produce Arm's result (FPCR not default, FPSR.IXC not yet set,
+  // host MXCSR not default). Returns the label to bind where the template's
+  // result is complete (the slow path resumes there).
+  Assembler::Label* EmitFpGuards(const SimdArgs& args, Assembler::Label** slow);
+  // Jumps to `slow` if any of the first `lanes` FP lanes of `result` (element
+  // size log2 `size`) is infinite, NaN, or in the lowest binade or below.
+  void EmitFpResultCheck(Assembler::XMMRegister result, uint8_t size, unsigned lanes,
+                         Assembler::Label* slow);
+  // Zeroes what a write of this form leaves zero (scalar: all but lane 0;
+  // 64-bit vector: the upper half), then stores to Vd.
+  void StoreVResult(Assembler::XMMRegister value, const SimdArgs& args);
+
   // Runs the interpreter's semantics for this decoded instruction from the
   // generated code (ExecuteDecoded); leaves the region if it raised an
   // exception. For instructions without a template that don't branch.
@@ -127,6 +146,14 @@ class LiteTranslator {
   // Interpreter calls that raised an exception: the guest handler may
   // already have run and moved the PC, so leave with insn_addr as it is.
   std::vector<Assembler::Label*> raised_exits_;
+  // Out-of-line interpreter calls for SIMD templates' slow paths.
+  struct SimdSlowPath {
+    Assembler::Label* label;
+    Assembler::Label* resume;
+    const SimdArgs* args;
+    GuestAddr pc;
+  };
+  std::vector<SimdSlowPath> simd_slow_paths_;
 
  public:
   void EmitRecoveryCode();

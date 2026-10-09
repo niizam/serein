@@ -140,6 +140,7 @@ endif()
 # ---- lite translator: ARM64 -> x86-64 JIT tier 1 (docs/jit.md) ----
 add_library(bb_lite_translator_arm64 STATIC
   lite_translator/lite_translator.cc
+  lite_translator/lite_translator_simd.cc
   lite_translator/lite_translate_region.cc)
 target_include_directories(bb_lite_translator_arm64 PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/lite_translator/include)

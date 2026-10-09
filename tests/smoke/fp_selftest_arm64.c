@@ -3,7 +3,8 @@
 // Each case is one instruction form in inline asm. It runs over every pair
 // of operands from kValues (a third operand is derived from the pair) under
 // several FPCR settings (rounding modes, FZ, DN, AHP), with FPSR cleared
-// first. The result register v3, FPSR and NZCV are folded into one FNV-1a
+// first and again with FPSR.IXC preset (a translator may take a host-FP fast
+// path only once IXC, which is sticky, is set; see docs/jit.md). The result register v3, FPSR and NZCV are folded into one FNV-1a
 // hash per case. The output ("name hash" per case) must be identical under
 // qemu-aarch64 and our interpreter; fp_selftest_arm64.expected is the qemu
 // output. With a case name as argument, only that case runs and every
@@ -111,7 +112,7 @@ static const u64 kFpcr[] = {
 
 #define N_FPCR (sizeof(kFpcr) / sizeof(kFpcr[0]))
 
-// in = {a, b, c, fpcr, nzcv}. Before the body: v0 = {a, b}, v1 = {b, c},
+// in = {a, b, c, fpcr, nzcv, fpsr}. Before the body: v0 = {a, b}, v1 = {b, c},
 // v2 = {c, a}, v3 = {c, b} (low doubleword first); x9 = a, x10 = b, x11 = c.
 // out = {v3.d[0], v3.d[1], FPSR, NZCV}. x12, x13 and v4-v7 are scratch.
 #define T(fn, body)                                                                   \
@@ -120,12 +121,14 @@ static const u64 kFpcr[] = {
     __asm__ volatile(                                                                 \
         "ldp x9, x10, [%[in]]\n"                                                      \
         "ldp x11, x12, [%[in], #16]\n"                                                \
+        "ldr x13, [%[in], #40]\n"                                                     \
+        "msr fpsr, x13\n"                                                             \
         "ldr x13, [%[in], #32]\n"                                                     \
         "fmov d0, x9\nmov v0.d[1], x10\n"                                             \
         "fmov d1, x10\nmov v1.d[1], x11\n"                                            \
         "fmov d2, x11\nmov v2.d[1], x9\n"                                             \
         "fmov d3, x11\nmov v3.d[1], x10\n"                                            \
-        "msr fpcr, x12\nmsr fpsr, xzr\nmsr nzcv, x13\n" body                          \
+        "msr fpcr, x12\nmsr nzcv, x13\n" body                                        \
         "\nmrs %[fpsr], fpsr\nmrs %[nzcv], nzcv\nmsr fpcr, xzr\n"                     \
         "mov %[lo], v3.d[0]\nmov %[hi], v3.d[1]"                                      \
         : [lo] "=&r"(lo), [hi] "=&r"(hi), [fpsr] "=&r"(fpsr), [nzcv] "=&r"(nzcv)      \
@@ -432,9 +435,9 @@ __attribute__((noreturn, used)) void c_start(long* sp) {
     u64 hash = 0xcbf29ce484222325;  // FNV-1a
     for (u64 i = 0; i < N_VALUES; i++) {
       for (u64 j = 0; j < N_VALUES; j++) {
-        for (u64 k = 0; k < N_FPCR; k++) {
-          u64 in[5] = {kValues[i], kValues[j], kValues[(i * 5 + j * 3 + 1) % N_VALUES], kFpcr[k],
-                       ((i ^ j) & 15) << 28};
+        for (u64 k = 0; k < 2 * N_FPCR; k++) {
+          u64 in[6] = {kValues[i], kValues[j], kValues[(i * 5 + j * 3 + 1) % N_VALUES],
+                       kFpcr[k % N_FPCR], ((i ^ j) & 15) << 28, k < N_FPCR ? 0 : 0x10};
           u64 out[4];
           kTests[t].fn(in, out);
           for (int w = 0; w < 4; w++) {

@@ -86,11 +86,15 @@ void LiteTranslator::Atomic(const AtomicArgs& args) {
 }
 
 void LiteTranslator::Simd(const SimdArgs& args) {
-  CallInterpreter(args);
+  if (!TrySimdTemplate(args)) {
+    CallInterpreter(args);
+  }
 }
 
 void LiteTranslator::SimdStruct(const SimdStructArgs& args) {
-  CallInterpreter(args);
+  if (!TrySimdStruct(args)) {
+    CallInterpreter(args);
+  }
 }
 
 void LiteTranslator::ExitRegion(GuestAddr pc) {
@@ -717,6 +721,25 @@ void LiteTranslator::RecoveryPoint() {
 }
 
 void LiteTranslator::EmitRecoveryCode() {
+  for (const SimdSlowPath& path : simd_slow_paths_) {
+    as_.Bind(path.label);
+    as_.Movq(as_.rdi, static_cast<int64_t>(path.pc));
+    as_.Movq(State(offsetof(ThreadState, cpu.insn_addr)), as_.rdi);
+    as_.Movq(State(offsetof(ThreadState, residence)), kOutsideGeneratedCode);
+    as_.Movq(as_.rdi, as_.rbp);
+    as_.Movq(as_.rsi, reinterpret_cast<int64_t>(path.args));
+    bool (*helper)(ThreadState*, const SimdArgs&) = &ExecuteDecoded<SimdArgs>;
+    as_.Call(reinterpret_cast<const void*>(helper));
+    as_.Movq(State(offsetof(ThreadState, residence)), kInsideGeneratedCode);
+    as_.Testb(as_.rax, as_.rax);
+    Assembler::Label* raised = as_.MakeLabel();
+    as_.Jcc(Condition::kNotZero, *raised);
+    as_.Jmp(*path.resume);
+    // As in CallInterpreter: leave with insn_addr as the handler left it.
+    as_.Bind(raised);
+    as_.Movq(as_.rax, State(offsetof(ThreadState, cpu.insn_addr)));
+    EmitExitGeneratedCode(&as_, as_.rax);
+  }
   // RaiseSynchronousGuestSignal runs the guest handler right away, which may
   // have redirected execution through its ucontext: keep that insn_addr.
   for (Assembler::Label* label : raised_exits_) {

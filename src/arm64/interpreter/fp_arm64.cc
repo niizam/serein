@@ -629,6 +629,56 @@ bool HostFmaAvailable() {
   return available;
 }
 
+// The operation alone, for when inexactness doesn't matter (Env::ixc_set).
+template <typename T>
+void HostComputeNoFlags(HostOp op, T* acc, T b, T c) {
+  constexpr bool kDouble = sizeof(T) == 8;
+  switch (op) {
+    case HostOp::kAdd:
+      if constexpr (kDouble) {
+        asm("addsd %1, %0" : "+x"(*acc) : "x"(b));
+      } else {
+        asm("addss %1, %0" : "+x"(*acc) : "x"(b));
+      }
+      break;
+    case HostOp::kSub:
+      if constexpr (kDouble) {
+        asm("subsd %1, %0" : "+x"(*acc) : "x"(b));
+      } else {
+        asm("subss %1, %0" : "+x"(*acc) : "x"(b));
+      }
+      break;
+    case HostOp::kMul:
+      if constexpr (kDouble) {
+        asm("mulsd %1, %0" : "+x"(*acc) : "x"(b));
+      } else {
+        asm("mulss %1, %0" : "+x"(*acc) : "x"(b));
+      }
+      break;
+    case HostOp::kDiv:
+      if constexpr (kDouble) {
+        asm("divsd %1, %0" : "+x"(*acc) : "x"(b));
+      } else {
+        asm("divss %1, %0" : "+x"(*acc) : "x"(b));
+      }
+      break;
+    case HostOp::kSqrt:
+      if constexpr (kDouble) {
+        asm("sqrtsd %0, %0" : "+x"(*acc));
+      } else {
+        asm("sqrtss %0, %0" : "+x"(*acc));
+      }
+      break;
+    case HostOp::kMulAdd:
+      if constexpr (kDouble) {
+        asm("vfmadd231sd %2, %1, %0" : "+x"(*acc) : "x"(b), "x"(c));
+      } else {
+        asm("vfmadd231ss %2, %1, %0" : "+x"(*acc) : "x"(b), "x"(c));
+      }
+      break;
+  }
+}
+
 template <typename T>
 uint32_t HostCompute(HostOp op, T* acc, T b, T c) {
   constexpr bool kDouble = sizeof(T) == 8;
@@ -695,9 +745,12 @@ bool HostFastPathTyped(Env& env, HostOp op, Bits a, Bits b, Bits c, uint64_t* re
   if (is_nan(a) || is_nan(b) || is_nan(c)) {
     return false;
   }
-  uint32_t mxcsr;
-  asm volatile("stmxcsr %0" : "=m"(mxcsr));
-  if ((mxcsr & ~kMxcsrFlags) != kMxcsrDefault) {
+  if (env.host_mxcsr_default < 0) {
+    uint32_t mxcsr;
+    asm volatile("stmxcsr %0" : "=m"(mxcsr));
+    env.host_mxcsr_default = (mxcsr & ~kMxcsrFlags) == kMxcsrDefault;
+  }
+  if (!env.host_mxcsr_default) {
     return false;
   }
   T acc, tb, tc;
@@ -705,6 +758,23 @@ bool HostFastPathTyped(Env& env, HostOp op, Bits a, Bits b, Bits c, uint64_t* re
   __builtin_memcpy(&acc, &a, sizeof(T));
   __builtin_memcpy(&tb, &b, sizeof(T));
   __builtin_memcpy(&tc, &c, sizeof(T));
+  if (env.ixc_set) {
+    HostComputeNoFlags(op, &acc, tb, tc);
+    Bits r;
+    __builtin_memcpy(&r, &acc, sizeof(T));
+    Bits exp = (r >> kMantBits) & kExpMax;
+    if (exp == kExpMax) {
+      return false;  // overflow, infinities, invalid operations
+    }
+    // Without the inexact flag a zero is known exact only for add/sub (a
+    // nonzero sum can't round to zero); other tiny results go slow.
+    if (exp <= 1 &&
+        ((r & ~kSign) != 0 || (op != HostOp::kAdd && op != HostOp::kSub))) {
+      return false;
+    }
+    *result = r;
+    return true;
+  }
   uint32_t after = HostCompute(op, &acc, tb, tc);
   Bits r;
   __builtin_memcpy(&r, &acc, sizeof(T));
