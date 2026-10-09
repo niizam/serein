@@ -52,6 +52,7 @@ bool IsFpArith(VecOp op) {
     case VecOp::kFmsub:
     case VecOp::kFnmadd:
     case VecOp::kFnmsub:
+    case VecOp::kFrecps:
       return true;
     default:
       return false;
@@ -60,7 +61,8 @@ bool IsFpArith(VecOp op) {
 
 bool IsFused(VecOp op) {
   return op == VecOp::kFmla || op == VecOp::kFmls || op == VecOp::kFmadd ||
-         op == VecOp::kFmsub || op == VecOp::kFnmadd || op == VecOp::kFnmsub;
+         op == VecOp::kFmsub || op == VecOp::kFnmadd || op == VecOp::kFnmsub ||
+         op == VecOp::kFrecps;
 }
 
 }  // namespace
@@ -158,13 +160,17 @@ void LiteTranslator::EmitFpResultCheck(XMMRegister result,
   as_.Movdqa(as_.xmm7, as_.xmm6);
   if (size == 2) {
     as_.Cmpeqps(as_.xmm5, as_.xmm4);
-    as_.Cmpeqps(as_.xmm7, as_.xmm4);
-    as_.Por(as_.xmm5, as_.xmm7);
+    if (tiny == TinyResult::kExactIfOperandZero) {
+      as_.Cmpeqps(as_.xmm7, as_.xmm4);
+      as_.Por(as_.xmm5, as_.xmm7);
+    }
     as_.Movmskps(as_.rcx, as_.xmm5);
   } else {
     as_.Cmpeqpd(as_.xmm5, as_.xmm4);
-    as_.Cmpeqpd(as_.xmm7, as_.xmm4);
-    as_.Por(as_.xmm5, as_.xmm7);
+    if (tiny == TinyResult::kExactIfOperandZero) {
+      as_.Cmpeqpd(as_.xmm7, as_.xmm4);
+      as_.Por(as_.xmm5, as_.xmm7);
+    }
     as_.Movmskpd(as_.rcx, as_.xmm5);
   }
   as_.Notl(as_.rcx);
@@ -198,7 +204,15 @@ bool LiteTranslator::TrySimdFpArith(const SimdArgs& args) {
   Assembler::Label* resume = EmitFpGuards(args, &slow);
 
   // xmm0: accumulator / first operand and result; xmm1: Vn; xmm6: Vm.
-  if (scalar_3src) {
+  if (args.op == VecOp::kFrecps) {
+    // FRECPS: 2.0 - Vn * Vm, fused. Arm's 0 * inf = 2.0 case gives NaN here,
+    // which the result check sends to the slow path.
+    LoadV(as_.xmm1, args.rn);
+    LoadV(as_.xmm6, args.rm);
+    as_.Movq(as_.rax, static_cast<int64_t>(dbl ? 0x4000000000000000ULL : 0x4000000040000000ULL));
+    as_.Movq(as_.xmm0, as_.rax);
+    as_.Punpcklqdq(as_.xmm0, as_.xmm0);
+  } else if (scalar_3src) {
     LoadV(as_.xmm0, args.imm);  // Ra
     LoadV(as_.xmm1, args.rn);
     LoadV(as_.xmm6, args.rm);
@@ -243,8 +257,9 @@ bool LiteTranslator::TrySimdFpArith(const SimdArgs& args) {
              : (dbl ? as_.Vfmadd231pd(as_.xmm0, as_.xmm1, as_.xmm6)
                     : as_.Vfmadd231ps(as_.xmm0, as_.xmm1, as_.xmm6));
       break;
-    case VecOp::kFmls:   // Vd - Vn * Vm
-    case VecOp::kFmsub:  // Ra - Vn * Vm
+    case VecOp::kFmls:    // Vd - Vn * Vm
+    case VecOp::kFmsub:   // Ra - Vn * Vm
+    case VecOp::kFrecps:  // 2.0 - Vn * Vm
       scalar ? (dbl ? as_.Vfnmadd231sd(as_.xmm0, as_.xmm1, as_.xmm6)
                     : as_.Vfnmadd231ss(as_.xmm0, as_.xmm1, as_.xmm6))
              : (dbl ? as_.Vfnmadd231pd(as_.xmm0, as_.xmm1, as_.xmm6)
@@ -266,7 +281,8 @@ bool LiteTranslator::TrySimdFpArith(const SimdArgs& args) {
   TinyResult tiny = args.op == VecOp::kFadd || args.op == VecOp::kFsub ? TinyResult::kExact
                     : args.op == VecOp::kFmul || IsFused(args.op)
                         ? TinyResult::kExactIfOperandZero
-                        : TinyResult::kSlow;
+                    : args.op == VecOp::kFdiv ? TinyResult::kExactIfFirstZero
+                                              : TinyResult::kSlow;
   EmitFpResultCheck(as_.xmm0, args.size, lanes, tiny, slow);
   SimdArgs store_args = args;
   store_args.scalar = scalar;
@@ -529,7 +545,8 @@ bool LiteTranslator::TrySimdTemplate(const SimdArgs& args) {
     }
     default:
       return TrySimdCopy(args) || TrySimdPermute(args) || TrySimdIntLane(args) ||
-             TrySimdWiden(args) || TrySimdFpMisc(args);
+             TrySimdWiden(args) || TrySimdFpMisc(args) || TrySimdFpConvert(args) ||
+             TrySimdTable(args);
   }
 }
 

@@ -137,6 +137,8 @@ class LiteTranslator {
   bool TrySimdWiden(const SimdArgs& args);
   // FP min/max, compare, select, convert to integer (lite_translator_fp.cc).
   bool TrySimdFpMisc(const SimdArgs& args);
+  bool TrySimdFpConvert(const SimdArgs& args);
+  bool TrySimdTable(const SimdArgs& args);
   // Branches to an out-of-line interpreter call unless FPCR has its
   // defaults; returns the label where the template's result is complete.
   Assembler::Label* EmitFpcrGuard(const SimdArgs& args, Assembler::Label** slow);
@@ -155,6 +157,7 @@ class LiteTranslator {
   enum class TinyResult {
     kExact,               // FADD/FSUB: tiny and zero sums are exact
     kExactIfOperandZero,  // FMUL: exact if an operand lane is zero
+    kExactIfFirstZero,    // FDIV: exact if the dividend lane is zero
     kSlow,                // everything else: take the slow path
   };
   // Jumps to `slow` if any of the first `lanes` FP lanes of `result` (element

@@ -515,4 +515,48 @@ bool LiteTranslator::TrySimdWiden(const SimdArgs& args) {
   return true;
 }
 
+bool LiteTranslator::TrySimdTable(const SimdArgs& args) {
+  if ((args.op != VecOp::kTbl && args.op != VecOp::kTbx) || !host_platform::kHasSSSE3) {
+    return false;
+  }
+  const unsigned tables = args.imm;  // 1..4 registers from rn
+  XMMRegister idx = as_.xmm0, acc = as_.xmm1, t = as_.xmm2, x = as_.xmm3, c = as_.xmm4;
+  LoadV(idx, args.rm);
+  as_.Pxor(acc, acc);
+  // c = 0x70 in every byte.
+  as_.Movq(as_.rax, static_cast<int64_t>(0x7070707070707070ULL));
+  as_.Movq(c, as_.rax);
+  as_.Punpcklqdq(c, c);
+  for (unsigned k = 0; k < tables; k++) {
+    as_.Movdqa(x, idx);
+    if (k) {
+      // x -= 16 * k (bytes; wraps for smaller indices, which then saturate).
+      as_.Movq(as_.rax, static_cast<int64_t>(0x0101010101010101ULL * (16 * k)));
+      as_.Movq(t, as_.rax);
+      as_.Punpcklqdq(t, t);
+      as_.Psubb(x, t);
+    }
+    // In range (0..15): bit 7 clear, low four bits kept; otherwise bit 7 set,
+    // which pshufb turns into zero.
+    as_.Paddusb(x, c);
+    LoadV(t, static_cast<uint8_t>((args.rn + k) % 32));
+    as_.Pshufb(t, x);
+    as_.Por(acc, t);
+  }
+  if (args.op == VecOp::kTbx) {
+    // Out-of-range indices (>= 16 * tables) keep Vd's byte: mask = idx > limit.
+    as_.Movq(as_.rax, static_cast<int64_t>(0x0101010101010101ULL * (16 * tables - 1)));
+    as_.Movq(t, as_.rax);
+    as_.Punpcklqdq(t, t);          // t = limit
+    as_.Movdqa(x, idx);
+    as_.Pmaxub(x, t);              // max(idx, limit)
+    as_.Pcmpeqb(x, t);             // in range: idx <= limit
+    LoadV(c, args.rd);
+    as_.Pandn(x, c);               // Vd bytes where out of range
+    as_.Por(acc, x);
+  }
+  StoreVResult(acc, args);
+  return true;
+}
+
 }  // namespace berberis::arm64

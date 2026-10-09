@@ -30,6 +30,7 @@
 #include "berberis/runtime_primitives/arm64/synchronous_signal.h"
 #include "berberis/runtime_primitives/interpret_helpers.h"
 #include "berberis/runtime_primitives/memory_region_reservation.h"
+#include "berberis/runtime_primitives/arm64/hwcap.h"
 
 #include "guest_memory.h"
 
@@ -124,16 +125,7 @@ inline constexpr uint32_t kCrc32cPoly = 0x82f63b78;  // 0x1EDC6F41 reflected
 inline constexpr uint32_t kFpcrMask = 0x07c00000;
 // FPSR: cumulative flags IOC, DZC, OFC, UFC, IXC, IDC and QC.
 inline constexpr uint32_t kFpsrMask = 0x0800009f;
-// DC ZVA zeroes 64 bytes: DCZID_EL0.BS = log2(64 / 4) = 4, DZP = 0.
-inline constexpr uint64_t kDcZvaBlockSize = 64;
-inline constexpr uint64_t kDczidEl0 = 4;
-// CTR_EL0: RES1 bit 31, CWG = ERG = DminLine = IminLine = 4 (64 bytes),
-// L1Ip = PIPT, IDC = DIC = 0 (guests must clean/invalidate explicitly).
-inline constexpr uint64_t kCtrEl0 = 0x8444c004;
-// MIDR_EL1: implementer 0x00 ("reserved for software use"), architecture
-// 0xf (features in ID registers), part 0, revision 0. Claims no real CPU, so
-// guest libraries pick their generic code paths.
-inline constexpr uint64_t kMidrEl1 = 0x000f0000;
+// kDcZvaBlockSize, kDczidEl0, kCtrEl0, kMidrEl1: runtime_primitives/arm64/hwcap.h.
 
 // Atomic helpers on guest memory. All use sequentially consistent ordering:
 // x86 locked instructions are full barriers anyway, and it covers every

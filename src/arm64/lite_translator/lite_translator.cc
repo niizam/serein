@@ -15,6 +15,7 @@
 #include "berberis/guest_state/guest_state_opaque.h"  // kPendingSignalsPresent
 #include "berberis/interpreter/arm64/interpreter.h"  // InterpretInsn
 #include "berberis/kernel_api/run_guest_syscall.h"
+#include "berberis/runtime_primitives/arm64/hwcap.h"
 #include "berberis/runtime_primitives/arm64/profile.h"
 #include "berberis/runtime_primitives/platform.h"
 #include "berberis/runtime_primitives/runtime_library.h"  // kEntryExitGeneratedCode
@@ -1179,6 +1180,32 @@ void LiteTranslator::Barrier(const BarrierArgs& args) {
 }
 
 void LiteTranslator::SystemRegister(const SystemRegisterArgs& args) {
+  if (args.read && args.reg != SysReg::kTpidrEl0 && args.reg != SysReg::kNzcv) {
+    // Constants (memset reads DCZID_EL0 on every call) and FPCR/FPSR (as in
+    // the interpreter). Writes and NZCV stay interpreter calls.
+    Register dst = GetRegForWrite(args.rt, as_.rcx);
+    switch (args.reg) {
+      case SysReg::kDczidEl0:
+        as_.Movq(dst, static_cast<int64_t>(kDczidEl0));
+        break;
+      case SysReg::kCtrEl0:
+        as_.Movq(dst, static_cast<int64_t>(kCtrEl0));
+        break;
+      case SysReg::kMidrEl1:
+        as_.Movq(dst, static_cast<int64_t>(kMidrEl1));
+        break;
+      case SysReg::kFpcr:
+        as_.Movl(dst, State(offsetof(ThreadState, cpu.cached_fpcr)));
+        break;
+      case SysReg::kFpsr:
+        as_.Movl(dst, State(offsetof(ThreadState, cpu.emulated_fpsr)));
+        break;
+      default:
+        return CallInterpreter(args);
+    }
+    FinishWrite(args.rt, dst, true);
+    return;
+  }
   if (args.reg != SysReg::kTpidrEl0) {
     return CallInterpreter(args);
   }

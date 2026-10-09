@@ -481,3 +481,31 @@ when a timer signal handler sets a flag; identical to qemu.
 
 `cpu_bench` 0.074–0.079 s against native x86-64's 0.038 s on the same host
 (sort 0.034 → 0.027 s): **~2.0× native**.
+
+### Remaining fallbacks from FGO (2026-10-10)
+
+From a fresh FGO profile (~0.4 M interpreter calls/s left): new templates
+for
+- `MRS` of the constant registers (DCZID_EL0, which bionic's memset reads on
+  every call, CTR_EL0, MIDR_EL1) and FPCR/FPSR reads (shared constants now in
+  `hwcap.h`);
+- `FRECPS` (`2 - a*b` fused, from a constant 2.0; Arm's `0 * inf = 2` case is
+  a NaN on x86 and takes the slow path);
+- `FRECPE` (single precision, vector and scalar): Arm's integer estimate
+  vectorised (`b = floor(2^19 / (2a + 1))` with `DIVPS` + truncation, which
+  is exact since the quotient is never within an ulp of an integer); zero,
+  denormal, infinite, NaN inputs and denormal results take the slow path.
+  Checked against qemu over every mantissa at eleven exponents (92 M
+  estimates, translated and interpreted);
+- `FCMEQ/FCMGE/FCMGT`, the compare-with-zero forms and `FACGE/FACGT`
+  (`CMPPS`/`CMPPD`; NaN operands take the slow path, Arm's IOC rules
+  differ by compare);
+- `FADDP` (`HADDPS/HADDPD`), scalar `FCVT` S↔D, vector `SCVTF` on 32-bit
+  lanes and `SCVTF`/`UCVTF` from W/X (not unsigned 64-bit);
+- `TBL/TBX` with 1–4 table registers: per table, `index - 16k` saturating-
+  added to 0x70 gives `PSHUFB` an in-range index or bit 7 (zero); `TBX` keeps
+  Vd's bytes where the index is out of range;
+- `FDIV`: a zero dividend makes a zero or tiny quotient exact, so only other
+  tiny results take the slow path.
+
+All fuzzer classes identical to qemu; 31/31 host tests.

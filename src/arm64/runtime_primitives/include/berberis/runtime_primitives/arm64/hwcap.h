@@ -25,6 +25,18 @@ inline constexpr uint64_t kGuestHwcap = kHwcapFp | kHwcapAsimd | kHwcapAes | kHw
                                         kHwcapSha1 | kHwcapSha2 | kHwcapCrc32 | kHwcapAtomics;
 inline constexpr uint64_t kGuestHwcap2 = 0;
 
+// System registers that read as constants (interpreter and translator).
+// DC ZVA zeroes 64 bytes: DCZID_EL0.BS = log2(64 / 4) = 4, DZP = 0.
+inline constexpr uint64_t kDcZvaBlockSize = 64;
+inline constexpr uint64_t kDczidEl0 = 4;
+// CTR_EL0: RES1 bit 31, CWG = ERG = DminLine = IminLine = 4 (64 bytes),
+// L1Ip = PIPT, IDC = DIC = 0 (guests must clean/invalidate explicitly).
+inline constexpr uint64_t kCtrEl0 = 0x8444c004;
+// MIDR_EL1: implementer 0x00 ("reserved for software use"), architecture
+// 0xf (features in ID registers), part 0, revision 0. Claims no real CPU, so
+// guest libraries pick their generic code paths.
+inline constexpr uint64_t kMidrEl1 = 0x000f0000;
+
 // AT_PLATFORM string: Linux's ELF_PLATFORM for arm64
 // (arch/arm64/include/asm/elf.h).
 inline constexpr char kGuestPlatform[] = "aarch64";
