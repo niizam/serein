@@ -213,15 +213,17 @@ if(ANDROID)
     bb_runtime_primitives_arm64 bp_libberberis_guest_abi_arm64 bp_libberberis_instrument_headers
     bp_libberberis_base)
 
+  # jni/jni_trampolines.cc: upstream's with RegisterNatives wrapping guest
+  # pointers (needed before Android 14).
   add_library(bb_jni_arm64 STATIC
     ${BB}/jni/guest_jni_trampolines.cc
-    ${BB}/jni/jni_trampolines.cc)
+    jni/jni_trampolines.cc)
   add_dependencies(bb_jni_arm64 bp_libberberis_jni_gen_headers)
   target_include_directories(bb_jni_arm64 PRIVATE ${BB}/jni ${BB_GEN}/libberberis_jni_gen_headers)
   target_link_libraries(bb_jni_arm64 PUBLIC
     bb_jni_headers bp_libberberis_jni_headers bp_libberberis_guest_loader_headers
     bp_libberberis_native_bridge_headers bp_libberberis_guest_abi_arm64
-    bb_runtime_primitives_arm64 bp_libberberis_base)
+    bb_runtime_primitives_arm64 bb_guest_os_primitives_arm64 bp_libberberis_base)
 
   add_library(bb_native_activity_arm64 STATIC ${BB}/native_activity/native_activity_wrapper.cc)
   target_link_libraries(bb_native_activity_arm64 PUBLIC

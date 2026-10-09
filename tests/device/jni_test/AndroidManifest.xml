@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ARM64 NativeBridge test app: its only native library is arm64-v8a, so on
+     an x86_64 device it runs through the native bridge. See README in
+     tests/device/jni_test and docs/device.md. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.berberis.jnitest"
+    android:versionCode="1"
+    android:versionName="1.0">
+  <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="30" />
+  <application android:label="Berberis JNI test" android:extractNativeLibs="true">
+    <activity android:name=".MainActivity" android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+    </activity>
+  </application>
+</manifest>
