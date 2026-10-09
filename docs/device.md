@@ -110,6 +110,23 @@ into the whole register, for the libc/EGL/... proxies and JNI alike. Tests:
 `NarrowResult.*` in `arm64_guest_abi`, and `narrow-return` in the JNI app.
 The image's own bridge fails that check.
 
+**Per-thread JNIEnv tables survive thread exit** (2026-10-09). FGO began
+crashing on most launches in `ToGuestJNIEnv`, called from the
+`AttachCurrentThread` trampoline, with garbage (ARM64 instruction bytes) in
+a node of the per-thread JNIEnv map. Upstream keeps those tables in C++
+`thread_local` objects. bionic's `pthread_exit` runs C++ `thread_local`
+destructors before pthread key destructors, and a guest key destructor
+(an engine's per-thread cleanup) then called `AttachCurrentThread`: the
+lookup walked a destroyed map whose nodes had been freed and reused. Found by
+recording each thread's own insertions: the crashing thread's map held an
+entry its (already destroyed) record list didn't. How often the freed
+memory was reused in time depended on heap layout, so translator changes
+that only altered allocation sizes (`8f03aba`) made it frequent, and
+bisecting by feature was misleading. Our copy of `jni_trampolines.cc` keeps
+the tables in a heap object behind a trivially destructible `thread_local`
+pointer, never destroyed (a few hundred bytes per thread). FGO: 0 crashes in
+4 launches, from ~70%.
+
 **The dynamic linker as guest code sees it** (2026-10-09). Inline-hook
 engines (xDL, ShadowHook) take the linker's path from `dl_iterate_phdr` and
 reopen the file to read its symbols; anti-tamper and device-ID SDKs find the

@@ -15,9 +15,10 @@
  */
 
 // Copy of third_party/berberis/jni/jni_trampolines.cc (upstream commit in
-// third_party/README.md) with one change, marked "Berberis-ARM64 change":
-// RegisterNatives wraps guest function pointers itself, because ART before
-// Android 14 doesn't (see docs/device.md).
+// third_party/README.md) with two changes (see docs/device.md):
+// - "Berberis-ARM64 change": RegisterNatives wraps guest function pointers
+//   itself, because ART before Android 14 doesn't;
+// - "serein change": the per-thread JNIEnv tables survive thread exit.
 
 #include "berberis/jni/jni_trampolines.h"
 
@@ -309,9 +310,26 @@ std::mutex g_java_vm_guard_mutex;
 JavaVM g_guest_java_vm;
 JavaVM* g_host_java_vm;
 
-thread_local std::deque<JNIEnv> g_guest_jni_envs;
-thread_local std::map<GuestType<JNIEnv*>, JNIEnv*> g_guest_to_host_jni_env;
-thread_local std::map<JNIEnv*, GuestType<JNIEnv*>> g_host_to_guest_jni_env;
+// serein change: the per-thread tables live in a heap object that is never
+// destroyed, reached through a trivially destructible thread_local pointer.
+// Upstream's thread_local maps and deque were destroyed when the thread
+// exited, before pthread key destructors run (bionic's pthread_exit runs C++
+// thread_local destructors first); a guest key destructor that then called
+// JNI (AttachCurrentThread) walked a destroyed map in freed memory (FGO
+// crashed in ToGuestJNIEnv; docs/device.md). A few hundred bytes per thread.
+struct ThreadJniEnvs {
+  std::deque<JNIEnv> guest_jni_envs;
+  std::map<GuestType<JNIEnv*>, JNIEnv*> guest_to_host_jni_env;
+  std::map<JNIEnv*, GuestType<JNIEnv*>> host_to_guest_jni_env;
+};
+
+ThreadJniEnvs& GetThreadJniEnvs() {
+  static thread_local ThreadJniEnvs* envs = nullptr;
+  if (envs == nullptr) {
+    envs = new ThreadJniEnvs;
+  }
+  return *envs;
+}
 
 void DoJavaVMTrampoline_DestroyJavaVM(HostCode /* callee */, ProcessState* state) {
   using PFN_callee = decltype(std::declval<JavaVM>().functions->DestroyJavaVM);
@@ -421,28 +439,30 @@ GuestType<JNIEnv*> ToGuestJNIEnv(JNIEnv* host_jni_env) {
     std::atomic_store_explicit(&g_jni_env_wrapped, 1U, std::memory_order_release);
   }
 
-  auto it = g_host_to_guest_jni_env.find(host_jni_env);
-  if (it != g_host_to_guest_jni_env.end()) {
+  ThreadJniEnvs& envs = GetThreadJniEnvs();
+  auto it = envs.host_to_guest_jni_env.find(host_jni_env);
+  if (it != envs.host_to_guest_jni_env.end()) {
     return it->second;
   }
 
-  g_guest_jni_envs.emplace_back(*host_jni_env);
-  JNIEnv* guest_jni_env = &g_guest_jni_envs.back();
+  envs.guest_jni_envs.emplace_back(*host_jni_env);
+  JNIEnv* guest_jni_env = &envs.guest_jni_envs.back();
   auto [unused_it1, host_to_guest_inserted] =
-      g_host_to_guest_jni_env.try_emplace(host_jni_env, guest_jni_env);
+      envs.host_to_guest_jni_env.try_emplace(host_jni_env, guest_jni_env);
   CHECK(host_to_guest_inserted);
 
   auto [unused_it2, guest_to_host_inserted] =
-      g_guest_to_host_jni_env.try_emplace(guest_jni_env, host_jni_env);
+      envs.guest_to_host_jni_env.try_emplace(guest_jni_env, host_jni_env);
   CHECK(guest_to_host_inserted);
 
   return guest_jni_env;
 }
 
 JNIEnv* ToHostJNIEnv(GuestType<JNIEnv*> guest_jni_env) {
-  auto it = g_guest_to_host_jni_env.find(guest_jni_env);
+  ThreadJniEnvs& envs = GetThreadJniEnvs();
+  auto it = envs.guest_to_host_jni_env.find(guest_jni_env);
 
-  if (it == g_guest_to_host_jni_env.end()) {
+  if (it == envs.guest_to_host_jni_env.end()) {
     ALOGE("Unexpected guest JNIEnv: %p (it was never passed to guest), passing to host 'as is'",
           ToHostAddr(guest_jni_env));
     TRACE("Unexpected guest JNIEnv: %p (it was never passed to guest), passing to host 'as is'",

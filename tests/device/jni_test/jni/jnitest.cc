@@ -86,6 +86,7 @@ void Handler(int sig) { g_signal = sig; }
 
 std::string GcSignalProtocol();
 std::string CpuCount();
+std::string StringFunctions();
 
 // Pure-native checks; returns "" or a description of the first failure.
 jstring RunNativeChecks(JNIEnv* env, jclass) {
@@ -159,6 +160,7 @@ jstring RunNativeChecks(JNIEnv* env, jclass) {
   }
   // Linker namespaces (targetSdk 30, so isolated): public libraries load,
   // other system libraries don't.
+  err += StringFunctions();
   if (void* h = dlopen("libandroid.so", RTLD_NOW)) {
     dlclose(h);
   } else {
@@ -169,6 +171,47 @@ jstring RunNativeChecks(JNIEnv* env, jclass) {
     err += "dlopen-private;";
   }
   return env->NewStringUTF(err.c_str());
+}
+
+// bionic's memcpy/memmove/memset (SIMD-heavy guest code) for every size up
+// to 512 at every alignment, with canaries around the destination.
+std::string StringFunctions() {
+  static unsigned char src[2048], dst[2048], ref[2048];
+  for (int i = 0; i < 2048; i++) src[i] = static_cast<unsigned char>(i * 7 + 3);
+  for (int op = 0; op < 3; op++) {
+    for (int n = 0; n <= 512; n++) {
+      for (int so = 0; so < 16; so++) {
+        for (int doff = 0; doff < 16; doff++) {
+          memset(dst, 0xAA, sizeof(dst));
+          memset(ref, 0xAA, sizeof(ref));
+          unsigned char* d = dst + 512 + doff;
+          unsigned char* r = ref + 512 + doff;
+          if (op == 0) {
+            memcpy(d, src + so, n);
+            for (int i = 0; i < n; i++) r[i] = src[so + i];
+          } else if (op == 1) {
+            memset(d, 0x5c, n);
+            for (int i = 0; i < n; i++) r[i] = 0x5c;
+          } else {
+            memcpy(dst, src, sizeof(dst));
+            memcpy(ref, src, sizeof(ref));
+            memmove(d, dst + 512 + so, n);
+            unsigned char tmp[600];
+            for (int i = 0; i < n; i++) tmp[i] = ref[512 + so + i];
+            for (int i = 0; i < n; i++) r[i] = tmp[i];
+          }
+          if (memcmp(dst, ref, sizeof(dst)) != 0) {
+            int i = 0;
+            while (dst[i] == ref[i]) i++;
+            return "string(op=" + std::to_string(op) + " n=" + std::to_string(n) +
+                   " so=" + std::to_string(so) + " do=" + std::to_string(doff) +
+                   " at=" + std::to_string(i - 512 - doff) + ");";
+          }
+        }
+      }
+    }
+  }
+  return "";
 }
 
 // ELF machine of a file: "aarch64", "x86_64", or the number.
