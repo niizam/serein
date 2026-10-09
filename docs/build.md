@@ -1,23 +1,21 @@
 # Building
 
 Standalone CMake build of the Berberis subset plus our ARM guest work
-(rationale: [design.md §3](design.md#3-build-strategy)). Host flavour only so
-far; the Android NDK device flavour (M5) is described in [device.md](device.md).
+(rationale: [design.md §3](design.md#3-build-strategy)). This page covers
+the host flavour and how the build works. The Android NDK device flavour is
+in [device.md](device.md). For a step-by-step setup from a clean machine,
+see [getting-started.md](getting-started.md).
 
 ## Prerequisites
 
-Everything in [dev-environment.md §1](dev-environment.md#1-packages), plus:
-
-```bash
-sudo apt-get install -y libc++-dev libc++abi-dev libgtest-dev libgmock-dev zlib1g-dev
-```
+The packages in [getting-started.md §1](getting-started.md#1-packages).
 
 ## Build and test
 
 ```bash
 cmake -S . -B ~/build/serein -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
 ninja -C ~/build/serein
-ctest --test-dir ~/build/serein
+ctest --test-dir ~/build/serein -j4
 ```
 
 Keep the build directory on the Linux filesystem; `/mnt/c` is very slow.
@@ -36,7 +34,8 @@ tests take minutes. A full build takes about 17 minutes on 4 cores.
 | `arm64_guest_state` | Upstream `guest_state/arm64` unit tests |
 | `smoke_arm64_insn_selftest` (+ `_qemu`) | Differential test of 510 integer/atomic/SIMD/crypto instruction forms against a qemu-produced golden output ([arm64-port.md §6](arm64-port.md#6-testing)) |
 | `smoke_arm64_fp_selftest` (+ `_qemu`) | Differential test of 245 FP instruction forms under six FPCR settings, hashing results, FPSR and NZCV, against a qemu-produced golden output |
-| `arm64_m3_{threads,signals,faults,mmap,futex,fileio,process}` (+ `_qemu`) | M3 suite ([`tests/m3/`](../tests/m3/)): static glibc programs whose stdout + exit status must equal a qemu-produced golden file ([arm64-port.md §6](arm64-port.md#6-testing)) |
+| `arm64_m3_{threads,signals,faults,mmap,futex,fileio,process,atomics}` (+ `_qemu`) | M3 suite ([`tests/m3/`](../tests/m3/)): static glibc programs whose stdout + exit status must equal a qemu-produced golden file ([arm64-port.md §6](arm64-port.md#6-testing)) |
+| `arm64_m3_{loops,flags,fp_minmax,fp_recip,fp_round}` (+ `_qemu`) | The same format for translator features: in-region loops, lazy flags, FP special values (min/max, every FRECPE estimate step, FRINT/FSQRT/SCVTF) ([jit.md](jit.md)) |
 | `arm64_guest_abi` | Upstream `guest_abi/arm64` unit tests linked against our ARM64 runtime |
 | `arm64_decoder`, `arm64_interpreter`, `arm64_kernel_api` | Unit tests of our ARM64 decoder, interpreter and syscall layer ([arm64-port.md §6](arm64-port.md#6-testing)) |
 
@@ -125,7 +124,10 @@ Upstream sources under `third_party/` stay unmodified.
   export. Otherwise guest-agnostic libraries (`libberberis_base`) leak the
   riscv64 define into ARM64 targets.
 
-## Status
+## Status (M1–M2 snapshot)
+
+As recorded when the build was brought up; every test listed under
+[Build and test](#build-and-test) passes today.
 
 | Item | State |
 |---|---|
@@ -134,7 +136,7 @@ Upstream sources under `third_party/` stay unmodified.
 | ARM64 `guest_state` tests | 3/3 pass |
 | ARM64 decoder / interpreter / kernel_api tests (ours) | 20/20, 24/24, 6/6 pass |
 | ARM64 program runner end to end | runs `hello_nolibc_arm64` (output + exit 42 match qemu-aarch64); static glibc `printf` program runs; instruction self-test matches qemu on all 414 forms |
-| ARM64 `guest_abi` tests | compile; can't link until an ARM64 runtime exists (`RunGuestCall`, guest function wrapping, guest mmap) |
+| ARM64 `guest_abi` tests | pass (`arm64_guest_abi`, linked against our ARM64 runtime) |
 | `berberis_host_tests` | **1,050 / 1,063 pass**, 4 skipped upstream, 9 known failures below |
 
 Known test failures (none in code we build on yet):

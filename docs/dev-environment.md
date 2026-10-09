@@ -1,20 +1,25 @@
 # Development environment
 
 Reference setup: **WSL2, Ubuntu 26.04, x86-64**, 16 cores, 15 GB RAM.
+Setting up from scratch, step by step:
+[getting-started.md](getting-started.md). This page adds developer tools
+and background.
 
 ## 1. Packages
 
+The packages in [getting-started.md §1](getting-started.md#1-packages)
+(build, tests, SDK), plus tools for debugging and profiling, and the ARM32
+cross compiler for the coming ARM32 work:
+
 ```bash
-sudo apt-get install -y gdb strace qemu-user qemu-user-binfmt binutils-multiarch \
-  gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
-  gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf \
-  clang lld cmake ninja-build python3-venv python3-pip unzip openjdk-21-jdk linux-perf
+sudo apt-get install -y gdb strace linux-perf qemu-user-binfmt \
+  gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf
 ```
 
-For the device build and tests: the Android SDK in `~/Android/Sdk` with
-`platform-tools`, `emulator`, `cmdline-tools`, `platforms;android-30`,
-`build-tools;34.0.0` and the **NDK r29** (`ndk;29.0.14206865`), all via
-`sdkmanager`.
+The Android SDK goes in `~/Android/Sdk` with `platform-tools`, `emulator`,
+`cmdline-tools`, `platforms;android-30`, `build-tools;34.0.0`, the **NDK
+r29** (`ndk;29.0.14206865`) and `system-images;android-30;google_apis;x86_64`
+([getting-started.md §4](getting-started.md#4-android-sdk-ndk-and-system-image)).
 
 ## 2. Upstream sources
 
@@ -46,7 +51,9 @@ plus libraries, i.e. a sysroot.
 
 ## 4. Android 11 emulator (device tests)
 
-- AVD `android11`: `sdk_gphone_x86_64`, Android 11 (API 30), userdebug, with
+- AVD `android11` (created as in
+  [getting-started.md §6](getting-started.md#6-the-android-11-emulator)):
+  `sdk_gphone_x86_64`, Android 11 (API 30), userdebug, with
   the stock `native_bridge_support` ARM64 guest userland in
   `/system/lib64/arm64` and `/system/bin/arm64`.
 - Start it with host GPU rendering. Under WSLg, Mesa picks llvmpipe

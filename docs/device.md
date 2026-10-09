@@ -56,6 +56,9 @@ guest-agnostic modules, generated with `bp2cmake.py --variant android`), and
 
 ## Deployment on the Android 11 emulator (development)
 
+Setting up the emulator itself (SDK, system image, AVD, start options):
+[getting-started.md](getting-started.md#6-the-android-11-emulator).
+
 `tools/device/avd_install.sh [build_dir]` installs onto a rooted (userdebug)
 `sdk_gphone_x86_64` Android 11 image whose `ro.dalvik.vm.native.bridge` is
 `libndk_translation.so`, without changing the system image (a reboot restores

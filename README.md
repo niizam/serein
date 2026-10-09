@@ -16,37 +16,37 @@ interpreter and a JIT that translates ARM64 to x86-64.
   CRC32 + LSE + LDAPR, with bit-exact FP and Advanced SIMD), Linux syscall
   translation, guest threads and signals.
 - **Speed:** the lite translator (JIT tier 1) runs `tests/bench/cpu_bench.c`
-  at ~3.5× native x86-64, ~33× faster than the interpreter.
+  at ~1.5× the time of native x86-64, ~75× faster than the interpreter.
 - **Android:** on the Android 11 emulator (`sdk_gphone_x86_64`), an
-  `arm64-v8a`-only JNI test app passes, and a Unity 6 IL2CPP game plays.
+  `arm64-v8a`-only JNI test app passes, and Fate/Grand Order (Unity 6,
+  IL2CPP) plays.
 - **Not yet:** ARM32 guests, `libvulkan`/`libcamera2ndk` proxies, our own guest
   system libraries. See [docs/roadmap.md](docs/roadmap.md).
 
-## Building and testing (host)
+## Getting started
 
-Needs clang, CMake, Ninja, an aarch64 cross compiler and qemu-user
-([docs/dev-environment.md](docs/dev-environment.md)).
+**[docs/getting-started.md](docs/getting-started.md)** goes from a clean
+Ubuntu (native or WSL2) to ARM64 apps on the Android 11 emulator: packages,
+the Android SDK/NDK and system image, both builds, creating and starting the
+emulator, installing serein, checking it works. In short:
 
 ```bash
+# Host build and tests (clang + libc++ + lld, CMake, Ninja, aarch64 GCC, qemu-user)
 cmake -S . -B ~/build/serein -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
-ninja -C ~/build/serein
+ninja -C ~/build/serein -j4
 ctest --test-dir ~/build/serein -j4
-~/build/serein/src/arm64/berberis_program_runner_arm64 ./static-arm64-program
-```
 
-## On the Android 11 emulator
-
-```bash
+# Device build (NDK r29), Android 11 google_apis x86_64 emulator, install
 cmake -S . -B ~/build/serein-android -G Ninja \
-  -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
+  -DCMAKE_TOOLCHAIN_FILE=$ANDROID_HOME/ndk/29.0.14206865/build/cmake/android.toolchain.cmake \
   -DANDROID_ABI=x86_64 -DANDROID_PLATFORM=30
-ninja -C ~/build/serein-android bb_arm64_device
-GALLIUM_DRIVER=d3d12 emulator -avd android11 -gpu host -no-snapshot-save -qemu -cpu android64,+fma,+avx2,+bmi1,+bmi2 &   # WSLg: real GPU; FMA for the guest
-tools/device/avd_install.sh      # tools/device/avd_uninstall.sh to undo
+ninja -C ~/build/serein-android -j4 bb_arm64_device
+emulator -avd android11 -gpu host -no-snapshot-save -qemu -cpu android64,+fma,+avx2,+bmi1,+bmi2 &
+tools/device/avd_install.sh       # after every emulator boot; avd_uninstall.sh undoes it
+tests/device/jni_test/run.sh      # expect DONE 8/8
 ```
 
-Details: [docs/device.md](docs/device.md). Documentation index:
-[docs/README.md](docs/README.md).
+Documentation index: [docs/README.md](docs/README.md).
 
 ## License
 

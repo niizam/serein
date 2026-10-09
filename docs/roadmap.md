@@ -13,8 +13,8 @@ relative (S/M/L/XL), not calendar estimates.
 | M4 | Full A64 target profile | XL | Differential fuzzer: no unexplained divergences vs qemu over 10⁸ instructions for every implemented class | **done**: the whole target profile ([requirements.md](requirements.md#arm64-a64)); ≥10⁸ fuzzed instructions per class (22 classes) with no unexplained divergence from qemu |
 | M5 | Device build + NativeBridge on Android 11 x86_64 | L | NDK build of `libberberis_arm64.so` + proxies installed; JNI test APK (`arm64-v8a` only) launches and passes | **done** on the Android 11 emulator (JNI test APK 7/7; a Unity 6 game runs) ([device.md](device.md)) |
 | M6 | Lite translator (JIT tier 1) | XL | Same test suites pass with the JIT on; `tests/bench/cpu_bench.c` within 4× of native x86-64 | **done** (2026-10-09): on by default; all host tests, fuzzer and JNI APK pass with it; cpu_bench 0.138 s = 3.5× native (interpreter 4.6 s); FGO title screen in ~64 s ([jit.md](jit.md)) |
-| M7 | Real-app compatibility pass | L | List of target apps/games runs; gaps triaged into issues | **in progress**: [apps.md](apps.md) (FGO plays; Epic Seven to login) |
-| M8 | ARM64 performance work (heavy optimizer, register caching, vdso, …) | XL | `cpu_bench` within 2× of native x86-64; game workloads profiled | **in progress** ([plan](#m8-plan-started-2026-10-09)) |
+| M7 | Real-app compatibility pass | L | List of target apps/games runs; gaps triaged into issues | **in progress**: [apps.md](apps.md) (FGO, the target app, plays; Epic Seven reached its login screen and was then dropped) |
+| M8 | ARM64 performance work (heavy optimizer, register caching, vdso, …) | XL | `cpu_bench` within 2× of native x86-64; game workloads profiled | **in progress**: `cpu_bench` ~1.5× native (criterion met), FGO profiled; polishing continues ([plan](#m8-plan-started-2026-10-09)) |
 | M9 | ARM32 guest (A32/T32, VFP/NEON) | XL | M2–M5 equivalents for `armeabi-v7a` | todo |
 | M10 | Android 12 (API 31/32) | M | JNI test APK and the M7 app list pass on an Android 12 x86_64 emulator image | maybe, after M9 |
 
@@ -128,6 +128,7 @@ matrix; identical checksums everywhere), 16-core WSL2 host:
 | qemu-aarch64 10.2 | 0.034 s | 0.051 s | 0.250 s | 0.33 s | 8× |
 | ours (interpreter) | 0.83 s | 1.14 s | 2.66 s | 4.6 s | **~115×** |
 | ours (lite translator, M6) | 0.028 s | 0.044 s | 0.065 s | 0.138 s | 3.5× |
+| ours (lite translator, M8, 2026-10-10) | 0.021 s | 0.016 s | 0.022 s | 0.059 s | ~1.5× |
 
 ## M6 steps (done; design and log in [jit.md](jit.md))
 
@@ -154,8 +155,8 @@ runtime allocations.
 
 ## M8 plan (started 2026-10-09)
 
-Exit criterion: `cpu_bench` within 2× of native x86-64 (now 3.5×), and FGO
-profiled again with the gains measured.
+Exit criterion: `cpu_bench` within 2× of native x86-64 (3.5× at the start,
+~1.5× on 2026-10-10), and FGO profiled again with the gains measured.
 
 **Baseline profile.** `simpleperf record -p <pid>` on the AVD (real GPU),
 40 s of FGO start-up, 148k samples:
