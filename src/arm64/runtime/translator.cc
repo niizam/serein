@@ -49,7 +49,7 @@ alignas(4) const uint32_t g_native_bridge_call_guest[] = {
 };
 
 // BERBERIS_TRANSLATION_MODE / debug.berberis.translation_mode (docs/jit.md):
-// "interpret-only" or "lite" (lite translator, interpreter fallback).
+// "lite" (default: lite translator, interpreter fallback) or "interpret-only".
 bool LiteTranslationEnabled() {
   static const bool enabled = [] {
     const char* mode = getenv("BERBERIS_TRANSLATION_MODE");
@@ -57,10 +57,10 @@ bool LiteTranslationEnabled() {
     char prop[PROP_VALUE_MAX] = {};
     if (__system_property_get("debug.berberis.translation_mode", prop) > 0) {
       mode = prop;
-      return strcmp(mode, "lite") == 0;
+      return strcmp(mode, "interpret-only") != 0;
     }
 #endif
-    return mode != nullptr && strcmp(mode, "lite") == 0;
+    return mode == nullptr || strcmp(mode, "interpret-only") != 0;
   }();
   return enabled;
 }
