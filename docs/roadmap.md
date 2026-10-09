@@ -184,6 +184,22 @@ profiled again with the gains measured.
 5. Then decide on an optimizing tier (upstream's `heavy_optimizer` and
    `backend/x86_64` are guest-independent) from what is left.
 
+
+**Progress (2026-10-09, steps 1–3 largely done; [jit.md](jit.md#m8-making-translated-code-faster)):**
+`cpu_bench` 0.138 → 0.108 s (3.5× → 2.7× native). FGO start-up profile
+(40 s, same window):
+
+| | Baseline | Now |
+|---|---|---|
+| Translated code | 66% | 73% |
+| serein runtime (interpreter, helpers) | 17% | 2.4% |
+| Kernel | 16% | 23% (mostly `goldfish_pipe`: GPU traffic) |
+| Cycles in the window | 216 G | 175 G |
+
+Interpreter use fell from millions of calls/s to ~0.1 M/s. Next: V registers
+in XMM registers (FP loops store and reload them through memory), the
+remaining fallbacks (`frecps`, `tbl`, `mrs`, `fcmgt`, `fcvt`, `scvtf`).
+
 ## Risks
 
 | Risk | Impact | Mitigation |
