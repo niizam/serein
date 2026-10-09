@@ -9,6 +9,27 @@ their `arm64-v8a` split only, lite translator on (default).
 | Fate/Grand Order (EN) | 2.93.0 | Unity 6000.0 (IL2CPP), CRIWARE, FMOD, Firebase | **Plays** (tutorial battle, Noble Phantasm) | Title screen ~64 s after launch (data already downloaded). Needed: guest `/proc/cpuinfo`, `/proc/self/auxv`, `uname` (Unity core count), signal frame on the guest stack. Under `-gpu swiftshader_indirect` NP cut-ins are black (renderer limitation). Slow mostly because of software GL ([device.md](device.md)). |
 | Epic Seven | 1.0.999 | Cocos2d-x + LuaJIT 2.1 (`libur.so`), FMOD, TensorFlow Lite, Stove security (`librhcore.so`), Crashlytics | **Login screen** within 15 s of launch | No undefined instructions or faults; only server-side 404s from the Stove SDK config. Gameplay not yet tried (needs an account). LuaJIT's JIT exercises translation invalidation on `IC IVAU`. |
 
+## Real-app pitfalls to check
+
+Behaviours of real apps and of the platform that a translating native bridge
+commonly trips over. Each one is a test idea, not a known serein bug, until
+the status column says otherwise.
+
+| # | Area | Pitfall | Status |
+|---|---|---|---|
+| 1 | linker / procfs | Inline-hook engines (ShadowHook, xDL) take the dynamic linker's path from `dl_iterate_phdr` and reopen it; device-ID and anti-tamper SDKs find the linker by its path in `/proc/self/maps`. Under translation both paths name the host x86-64 linker. | to check (we emulate only `/proc/cpuinfo` and `/proc/self/auxv`) |
+| 2 | proxies / ABI | A host function returning `bool`/`jboolean`/`jshort` sets only the low bits of `rax`; copied into `x0` as is, the upper bits are stale. C callers ignore them, Rust code compares the whole `w0`. | to check in the trampolines |
+| 3 | linker namespaces | An app namespace that can see the system search path lets an app's global `operator new` (e.g. `libunity.so`) interpose over non-public system libraries. App namespaces must reach public libraries only through namespace links. | to check against our linker config |
+| 4 | EGL | `eglGetProcAddress` must not return NULL for a proc whose extension the driver advertises (Chromium calls such procs without checking). | to check |
+| 5 | OpenSL ES / OpenMAX AL | Callback registrations (e.g. the Android buffer queue's) and interfaces obtained through `GetInterface` must be wrapped, not left as aborting stubs. | to check with audio apps |
+| 6 | ANativeWindow | Locking a planar YUV window can report stride 0 from the host; CPU video renderers then write every row onto row 0 (green video). | to check with video apps |
+| 7 | Vulkan | The proxy must keep `pNext` chains intact (e.g. AHardwareBuffer external memory). | no Vulkan proxy yet (M7) |
+| 8 | processes | Helper processes started through `app_process` don't get the native bridge, so their ARM64 libraries fail to load. | platform limitation; note here when seen |
+| 9 | signals | Anti-tamper code arms `SIGALRM` without a handler as a watchdog; a slow translated check is then killed. | to check if an app dies on `SIGALRM` |
+| 10 | heap | A benign use-after-free in an app becomes fatal when the runtime's own allocations reuse the freed chunk. | see "reserved arena" (roadmap risks) |
+| 11 | JIT robustness | Running out of memory for translated code must fall back to the interpreter, not abort. | to check in the lite translator |
+| 12 | JIT correctness | Multi-instruction bug classes the single-instruction fuzzer can't see: a vector conversion done only on lane 0, in-place forms (`rd == rn`) clobbering a source, flags clobbered between compare and use, cached guest state read back at the wrong width. | add region-level fuzzing before M8 register caching |
+
 ## How to test an app
 
 ```bash

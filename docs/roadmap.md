@@ -16,6 +16,10 @@ relative (S/M/L/XL), not calendar estimates.
 | M7 | Real-app compatibility pass | L | List of target apps/games runs; gaps triaged into issues | **in progress**: [apps.md](apps.md) (FGO plays; Epic Seven to login) |
 | M8 | ARM64 performance work (heavy optimizer, register caching, vdso, …) | XL | `cpu_bench` within 2× of native x86-64; game workloads profiled | todo |
 | M9 | ARM32 guest (A32/T32, VFP/NEON) | XL | M2–M5 equivalents for `armeabi-v7a` | todo |
+| M10 | Android 12 (API 31/32) | M | JNI test APK and the M7 app list pass on an Android 12 x86_64 emulator image | maybe, after M9 |
+
+Priorities (2026-10-09): ARM64 compatibility on Android 11 first, then ARM32,
+then possibly Android 12.
 
 ARM64 speed comes before ARM32 (decided 2026-10-09): apps run correctly under
 the interpreter but far too slowly to use (see the M5 summary), and the
