@@ -303,7 +303,7 @@ classes stay identical to qemu.
 
 **FMA on the AVD:** the emulator's default virtual CPU hides FMA (and AVX2,
 BMI), so `FMLA`/`FMADD` were interpreter calls there (11.7 M in 90 s of
-FGO). Start the emulator with `-qemu -cpu host`
+FGO). Start the emulator with `-qemu -cpu android64,+fma,+avx2,+bmi1,+bmi2`
 ([dev-environment.md](dev-environment.md)).
 
 ### Integer templates (2026-10-09)
