@@ -605,11 +605,61 @@ void LiteTranslator::DataProc1(const DataProc1Args& args) {
       StoreReg(args.rd, as_.rcx, args.sf);
       return;
     }
-    case DataProc1Op::kRbit:
+    case DataProc1Op::kRbit: {
+      // Swap adjacent bits, bit pairs and nibbles, then reverse the bytes.
+      LoadReg(as_.rcx, args.rn, args.sf);
+      static constexpr struct {
+        int8_t shift;
+        uint64_t mask;
+      } kSteps[] = {{1, 0x5555555555555555}, {2, 0x3333333333333333}, {4, 0x0f0f0f0f0f0f0f0f}};
+      for (const auto& step : kSteps) {
+        // rcx = ((rcx >> s) & m) | ((rcx & m) << s)
+        as_.Movq(as_.r8, static_cast<int64_t>(step.mask));
+        as_.Movq(as_.rax, as_.rcx);
+        as_.Shrq(as_.rax, step.shift);
+        as_.Andq(as_.rax, as_.r8);
+        as_.Andq(as_.rcx, as_.r8);
+        as_.Shlq(as_.rcx, step.shift);
+        as_.Orq(as_.rcx, as_.rax);
+      }
+      args.sf ? as_.Bswapq(as_.rcx) : as_.Bswapl(as_.rcx);
+      StoreReg(args.rd, as_.rcx, args.sf);
+      return;
+    }
     case DataProc1Op::kRev16:
-    case DataProc1Op::kRev32:
-    case DataProc1Op::kCls:
-      return CallInterpreter(args);
+      // Swap the bytes of each halfword.
+      LoadReg(as_.rcx, args.rn, args.sf);
+      as_.Movq(as_.r8, static_cast<int64_t>(0x00ff00ff00ff00ffULL));
+      as_.Movq(as_.rax, as_.rcx);
+      as_.Shrq(as_.rax, int8_t{8});
+      as_.Andq(as_.rax, as_.r8);
+      as_.Andq(as_.rcx, as_.r8);
+      as_.Shlq(as_.rcx, int8_t{8});
+      as_.Orq(as_.rcx, as_.rax);
+      StoreReg(args.rd, as_.rcx, args.sf);
+      return;
+    case DataProc1Op::kRev32:  // 64-bit only: the bytes of each word
+      LoadReg(as_.rcx, args.rn, true);
+      as_.Bswapq(as_.rcx);
+      as_.Rorq(as_.rcx, int8_t{32});
+      StoreReg(args.rd, as_.rcx, true);
+      return;
+    case DataProc1Op::kCls: {
+      // CLS(x) = CLZ((x EOR (x << 1)) OR 1) over the register width.
+      LoadReg(as_.rcx, args.rn, args.sf);
+      as_.Movq(as_.rax, as_.rcx);
+      as_.Shlq(as_.rax, int8_t{1});
+      as_.Xorq(as_.rcx, as_.rax);
+      if (!args.sf) {
+        as_.Movl(as_.rcx, as_.rcx);
+      }
+      as_.Orq(as_.rcx, 1);
+      as_.Bsrq(as_.rdx, as_.rcx);
+      as_.Movl(as_.rcx, args.sf ? 63 : 31);
+      as_.Subq(as_.rcx, as_.rdx);
+      StoreReg(args.rd, as_.rcx, args.sf);
+      return;
+    }
   }
 }
 

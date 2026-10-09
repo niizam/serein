@@ -285,3 +285,42 @@ inline:
 - Validation: 27/27 host tests; fuzzer classes `ldst_atomic`, `ldst_excl`,
   `memory` (seeds 1–3, 2×10⁵ iterations) identical to qemu apart from the
   known code-pool case.
+
+### FP result check (2026-10-09)
+
+The FP templates' slow path also caught tiny and zero results, which games
+produce all the time (`0 * x`, `x - x`): 1–4.6 M slow paths/s in FGO. By
+Arm's rules (FPSR.UFC only for a tiny *and inexact* result):
+- FADD/FSUB: tiny and zero sums are exact, so only infinite/NaN results
+  take the slow path.
+- FMUL: a tiny or zero product is exact when an operand lane is zero (then
+  it's ±0 with the XOR of the signs on both architectures); otherwise it
+  may have underflowed and takes the slow path.
+- FDIV and fused forms: unchanged.
+FGO slow paths fell ~15× (to 0.02–0.26 M/s). `fp_selftest` (zeros,
+denormals and tiny operands, IXC clear and preset) and the FP fuzzer
+classes stay identical to qemu.
+
+**FMA on the AVD:** the emulator's default virtual CPU hides FMA (and AVX2,
+BMI), so `FMLA`/`FMADD` were interpreter calls there (11.7 M in 90 s of
+FGO). Start the emulator with `-qemu -cpu host`
+([dev-environment.md](dev-environment.md)).
+
+### Integer templates (2026-10-09)
+
+- GPR `RBIT` (swap bits, pairs, nibbles, then BSWAP), `REV16`, `REV32`,
+  `CLS` (`CLZ((x ^ (x << 1)) | 1)`).
+- Byte permutations (`lite_translator_simd_int.cc`): `ZIP1/2`, `UZP1/2`,
+  `TRN1/2`, `EXT`, `REV16/32/64`, `XTN/XTN2`, `DUP` (element, all sizes).
+  At translation time a byte map says which byte of Vn, Vm or Vd feeds each
+  result byte; the template is one `PSHUFB` per source and `POR`.
+- Lane ops: `SMAX/SMIN/UMAX/UMIN`, `CMEQ/CMGT/CMGE/CMHI/CMHS/CMTST` and the
+  compares with zero (unsigned via flipped sign bits), `USHR/SSHR/SHL`
+  (not bytes, not 64-bit `SSHR`), `MUL` (H, S), `NOT`, `ORN`,
+  `BSL/BIT/BIF`, `ABS` (`max(x, -x)`), `NEG`, `ADDP` (H, S, D).
+- Widening: `USHLL/SSHLL` (`UXTL/SXTL`), `U/SMULL`, `U/SMLAL`, `U/SMLSL`
+  (not signed S→D, which needs `PMULDQ`), `U/SADDL`, `U/SSUBL`, `U/SADDW`,
+  `U/SSUBW`; not by element.
+- Validation: 27/27 host tests; fuzzer classes `simd_permute`, `simd_misc`,
+  `simd_shift`, `simd_diff`, `simd_same`, `simd_vec`, `simd_scalar`,
+  `dp_reg` (seeds 1–2, 1.5×10⁵ iterations each) identical to qemu.

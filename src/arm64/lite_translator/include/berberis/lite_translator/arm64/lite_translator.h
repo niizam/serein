@@ -85,15 +85,28 @@ class LiteTranslator {
   bool TrySimdFpArith(const SimdArgs& args);
   bool TrySimdCopy(const SimdArgs& args);
   bool TrySimdStruct(const SimdStructArgs& args);
+  // Integer SIMD (lite_translator_simd_int.cc).
+  bool TrySimdPermute(const SimdArgs& args);
+  bool TrySimdIntLane(const SimdArgs& args);
+  bool TrySimdWiden(const SimdArgs& args);
   // Branches to an out-of-line interpreter call for this instruction if the
   // host can't produce Arm's result (FPCR not default, FPSR.IXC not yet set,
   // host MXCSR not default). Returns the label to bind where the template's
   // result is complete (the slow path resumes there).
   Assembler::Label* EmitFpGuards(const SimdArgs& args, Assembler::Label** slow);
+  // What a tiny or zero result lane (lowest binade or below) means for an
+  // operation: whether the host's result and flags may differ from Arm's
+  // (FPSR.UFC is set only for an inexact tiny result).
+  enum class TinyResult {
+    kExact,               // FADD/FSUB: tiny and zero sums are exact
+    kExactIfOperandZero,  // FMUL: exact if an operand lane is zero
+    kSlow,                // everything else: take the slow path
+  };
   // Jumps to `slow` if any of the first `lanes` FP lanes of `result` (element
-  // size log2 `size`) is infinite, NaN, or in the lowest binade or below.
+  // size log2 `size`) is infinite or NaN, or tiny or zero as `tiny` says.
+  // For kExactIfOperandZero the operands are in xmm1 and xmm6.
   void EmitFpResultCheck(Assembler::XMMRegister result, uint8_t size, unsigned lanes,
-                         Assembler::Label* slow);
+                         TinyResult tiny, Assembler::Label* slow);
   // Zeroes what a write of this form leaves zero (scalar: all but lane 0;
   // 64-bit vector: the upper half), then stores to Vd.
   void StoreVResult(Assembler::XMMRegister value, const SimdArgs& args);

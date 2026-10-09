@@ -105,8 +105,11 @@ Assembler::Label* LiteTranslator::EmitFpGuards(const SimdArgs& args, Assembler::
 void LiteTranslator::EmitFpResultCheck(XMMRegister result,
                                        uint8_t size,
                                        unsigned lanes,
+                                       TinyResult tiny,
                                        Assembler::Label* slow) {
-  // Exponent field of each lane (for doubles: the high dword of each lane).
+  const int32_t lane_mask = static_cast<int32_t>((1u << lanes) - 1);
+  // Exponent field of each lane (for doubles: the high dword of each lane,
+  // gathered into dwords 0 and 1, so mask bits match movmskpd's).
   uint32_t exp_mask = size == 2 ? 0x7f800000 : 0x7ff00000;
   uint32_t tiny_limit = size == 2 ? 0x01000000 : 0x00200000;  // biased exponent <= 1
   if (size == 2) {
@@ -120,14 +123,51 @@ void LiteTranslator::EmitFpResultCheck(XMMRegister result,
   as_.Pand(as_.xmm4, as_.xmm3);
   as_.Movdqa(as_.xmm2, as_.xmm4);
   as_.Pcmpeqd(as_.xmm2, as_.xmm3);  // infinite or NaN
+  if (tiny == TinyResult::kExact) {
+    as_.Movmskps(as_.rax, as_.xmm2);
+    as_.Testl(as_.rax, lane_mask);
+    as_.Jcc(Condition::kNotZero, *slow);
+    return;
+  }
   as_.Movl(as_.rax, tiny_limit);
   as_.Movd(as_.xmm3, as_.rax);
   as_.Pshufd(as_.xmm3, as_.xmm3, int8_t{0});
   as_.Pcmpgtd(as_.xmm3, as_.xmm4);  // tiny or zero
-  as_.Por(as_.xmm2, as_.xmm3);
+  if (tiny == TinyResult::kSlow) {
+    as_.Por(as_.xmm2, as_.xmm3);
+    as_.Movmskps(as_.rax, as_.xmm2);
+    as_.Testl(as_.rax, lane_mask);
+    as_.Jcc(Condition::kNotZero, *slow);
+    return;
+  }
+  // kExactIfOperandZero: infinite/NaN lanes are slow; tiny/zero lanes are
+  // slow unless an operand lane is zero (then the product is an exact zero).
   as_.Movmskps(as_.rax, as_.xmm2);
-  as_.Testl(as_.rax, static_cast<int32_t>((1u << lanes) - 1));
+  as_.Testl(as_.rax, lane_mask);
   as_.Jcc(Condition::kNotZero, *slow);
+  as_.Movmskps(as_.rax, as_.xmm3);
+  as_.Testl(as_.rax, lane_mask);
+  Assembler::Label* done = as_.MakeLabel();
+  as_.Jcc(Condition::kZero, *done);
+  as_.Pxor(as_.xmm4, as_.xmm4);
+  as_.Movdqa(as_.xmm5, as_.xmm1);
+  as_.Movdqa(as_.xmm7, as_.xmm6);
+  if (size == 2) {
+    as_.Cmpeqps(as_.xmm5, as_.xmm4);
+    as_.Cmpeqps(as_.xmm7, as_.xmm4);
+    as_.Por(as_.xmm5, as_.xmm7);
+    as_.Movmskps(as_.rcx, as_.xmm5);
+  } else {
+    as_.Cmpeqpd(as_.xmm5, as_.xmm4);
+    as_.Cmpeqpd(as_.xmm7, as_.xmm4);
+    as_.Por(as_.xmm5, as_.xmm7);
+    as_.Movmskpd(as_.rcx, as_.xmm5);
+  }
+  as_.Notl(as_.rcx);
+  as_.Andl(as_.rax, as_.rcx);
+  as_.Testl(as_.rax, lane_mask);
+  as_.Jcc(Condition::kNotZero, *slow);
+  as_.Bind(done);
 }
 
 bool LiteTranslator::TrySimdFpArith(const SimdArgs& args) {
@@ -165,6 +205,7 @@ bool LiteTranslator::TrySimdFpArith(const SimdArgs& args) {
   } else {
     as_.Movdqu(as_.xmm0, VReg(args.rn));
     as_.Movdqu(as_.xmm6, VReg(args.rm));
+    as_.Movdqa(as_.xmm1, as_.xmm0);  // Vn, for the result check
   }
   if (args.indexed) {  // broadcast Vm's lane imm
     if (dbl) {
@@ -217,7 +258,10 @@ bool LiteTranslator::TrySimdFpArith(const SimdArgs& args) {
       LOG_ALWAYS_FATAL("not an FP arithmetic op");
   }
 
-  EmitFpResultCheck(as_.xmm0, args.size, lanes, slow);
+  TinyResult tiny = args.op == VecOp::kFadd || args.op == VecOp::kFsub ? TinyResult::kExact
+                    : args.op == VecOp::kFmul ? TinyResult::kExactIfOperandZero
+                                              : TinyResult::kSlow;
+  EmitFpResultCheck(as_.xmm0, args.size, lanes, tiny, slow);
   SimdArgs store_args = args;
   store_args.scalar = scalar;
   StoreVResult(as_.xmm0, store_args);
@@ -460,7 +504,8 @@ bool LiteTranslator::TrySimdTemplate(const SimdArgs& args) {
       return true;
     }
     default:
-      return TrySimdCopy(args);
+      return TrySimdCopy(args) || TrySimdPermute(args) || TrySimdIntLane(args) ||
+             TrySimdWiden(args);
   }
 }
 

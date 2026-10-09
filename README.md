@@ -41,7 +41,7 @@ cmake -S . -B ~/build/serein-android -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
   -DANDROID_ABI=x86_64 -DANDROID_PLATFORM=30
 ninja -C ~/build/serein-android bb_arm64_device
-GALLIUM_DRIVER=d3d12 emulator -avd android11 -gpu host -no-snapshot-save &   # WSLg: real GPU
+GALLIUM_DRIVER=d3d12 emulator -avd android11 -gpu host -no-snapshot-save -qemu -cpu host &   # WSLg: real GPU; host CPU features
 tools/device/avd_install.sh      # tools/device/avd_uninstall.sh to undo
 ```
 

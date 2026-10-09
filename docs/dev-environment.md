@@ -57,7 +57,11 @@ plus libraries, i.e. a sysroot.
   Unity cut-ins in [device.md](device.md)):
 
   ```bash
-  GALLIUM_DRIVER=d3d12 emulator -avd android11 -gpu host -no-snapshot-save
+  GALLIUM_DRIVER=d3d12 emulator -avd android11 -gpu host -no-snapshot-save -qemu -cpu host
   ```
+- `-qemu -cpu host` passes the host CPU's features to the guest. The
+  default virtual CPU hides FMA, AVX2 and BMI, and without FMA the
+  translator can't run Arm's fused multiply-adds (`FMLA`, `FMADD`) on the
+  host (it calls the interpreter instead).
 - Install serein with `tools/device/avd_install.sh` after every emulator
   start; undo with `tools/device/avd_uninstall.sh` ([device.md](device.md)).
