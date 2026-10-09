@@ -58,6 +58,41 @@ void LiteTranslator::Fail() {
   success_ = false;
 }
 
+template <typename Args>
+void LiteTranslator::CallInterpreter(const Args& args) {
+  // The arguments live as long as the translation (never freed: a few bytes
+  // per instruction, see docs/jit.md).
+  const Args* stored = new Args(args);
+  as_.Movq(as_.rdi, static_cast<int64_t>(pc_));
+  as_.Movq(State(offsetof(ThreadState, cpu.insn_addr)), as_.rdi);
+  as_.Movq(State(offsetof(ThreadState, residence)), kOutsideGeneratedCode);
+  as_.Movq(as_.rdi, as_.rbp);
+  as_.Movq(as_.rsi, reinterpret_cast<int64_t>(stored));
+  bool (*helper)(ThreadState*, const Args&) = &ExecuteDecoded<Args>;
+  as_.Call(reinterpret_cast<const void*>(helper));
+  as_.Movq(State(offsetof(ThreadState, residence)), kInsideGeneratedCode);
+  as_.Testb(as_.rax, as_.rax);
+  Assembler::Label* raised = as_.MakeLabel();
+  as_.Jcc(Condition::kNotZero, *raised);
+  raised_exits_.push_back(raised);
+}
+
+void LiteTranslator::Ordered(const OrderedArgs& args) {
+  CallInterpreter(args);
+}
+
+void LiteTranslator::Atomic(const AtomicArgs& args) {
+  CallInterpreter(args);
+}
+
+void LiteTranslator::Simd(const SimdArgs& args) {
+  CallInterpreter(args);
+}
+
+void LiteTranslator::SimdStruct(const SimdStructArgs& args) {
+  CallInterpreter(args);
+}
+
 void LiteTranslator::ExitRegion(GuestAddr pc) {
   ExitRegionTo(pc);
 }
@@ -484,7 +519,7 @@ void LiteTranslator::DataProc2(const DataProc2Args& args) {
   switch (args.op) {
     case DataProc2Op::kCrc32:
     case DataProc2Op::kCrc32c:
-      return Fail();
+      return CallInterpreter(args);
     case DataProc2Op::kLslv:
     case DataProc2Op::kLsrv:
     case DataProc2Op::kAsrv:
@@ -564,7 +599,7 @@ void LiteTranslator::DataProc1(const DataProc1Args& args) {
     case DataProc1Op::kRev16:
     case DataProc1Op::kRev32:
     case DataProc1Op::kCls:
-      return Fail();
+      return CallInterpreter(args);
   }
 }
 
@@ -642,13 +677,13 @@ void LiteTranslator::Barrier(const BarrierArgs& args) {
     case BarrierOp::kIsb:
       return;
     case BarrierOp::kClrex:
-      return Fail();
+      return CallInterpreter(args);
   }
 }
 
 void LiteTranslator::SystemRegister(const SystemRegisterArgs& args) {
   if (args.reg != SysReg::kTpidrEl0) {
-    return Fail();
+    return CallInterpreter(args);
   }
   if (args.read) {
     as_.Movq(as_.rcx, State(kTlsOffset));
@@ -668,27 +703,32 @@ void LiteTranslator::ApplyTbi(Register addr) {
   // Addresses at or above 2^47 are non-canonical on the host (a #GP, reported
   // as SI_KERNEL without an address); the interpreter raises Linux's
   // SEGV_MAPERR for them, so let it run this instruction.
-  CHECK_LT(num_interpret_paths_, kMaxRecoveries);
   Assembler::Label* label = as_.MakeLabel();
   as_.Movq(as_.r11, addr);
   as_.Shrq(as_.r11, int8_t{47});
   as_.Jcc(Condition::kNotZero, *label);
-  interpret_paths_[num_interpret_paths_++] = {label, pc_};
+  interpret_paths_.push_back({label, pc_});
 }
 
 void LiteTranslator::RecoveryPoint() {
-  CHECK_LT(num_recoveries_, kMaxRecoveries);
   Assembler::Label* label = as_.MakeLabel();
   as_.SetRecoveryPoint(label);
-  recoveries_[num_recoveries_++] = {label, pc_};
+  recoveries_.push_back({label, pc_});
 }
 
 void LiteTranslator::EmitRecoveryCode() {
+  // RaiseSynchronousGuestSignal runs the guest handler right away, which may
+  // have redirected execution through its ucontext: keep that insn_addr.
+  for (Assembler::Label* label : raised_exits_) {
+    as_.Bind(label);
+    as_.Movq(as_.rax, State(offsetof(ThreadState, cpu.insn_addr)));
+    EmitExitGeneratedCode(&as_, as_.rax);
+  }
   // Interpret one instruction, then continue wherever it left the PC (a
   // fault leaves it on the instruction with the guest signal pending).
-  for (int i = 0; i < num_interpret_paths_; i++) {
-    as_.Bind(interpret_paths_[i].label);
-    as_.Movq(as_.rdi, static_cast<int64_t>(interpret_paths_[i].pc));
+  for (const Recovery& path : interpret_paths_) {
+    as_.Bind(path.label);
+    as_.Movq(as_.rdi, static_cast<int64_t>(path.pc));
     as_.Movq(State(offsetof(ThreadState, cpu.insn_addr)), as_.rdi);
     as_.Movq(State(offsetof(ThreadState, residence)), kOutsideGeneratedCode);
     as_.Movq(as_.rdi, as_.rbp);
@@ -700,9 +740,9 @@ void LiteTranslator::EmitRecoveryCode() {
 
   // A fault at a recovery point lands here: the instruction's state is still
   // unmodified, so leave with its PC and let the guest signal be delivered.
-  for (int i = 0; i < num_recoveries_; i++) {
-    as_.Bind(recoveries_[i].label);
-    as_.Movq(as_.rax, static_cast<int64_t>(recoveries_[i].pc));
+  for (const Recovery& recovery : recoveries_) {
+    as_.Bind(recovery.label);
+    as_.Movq(as_.rax, static_cast<int64_t>(recovery.pc));
     EmitExitGeneratedCode(&as_, as_.rax);
   }
 }

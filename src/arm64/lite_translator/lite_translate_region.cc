@@ -24,7 +24,7 @@ std::tuple<bool, GuestAddr> TryLiteTranslateRegion(GuestAddr start_pc,
   Decoder<LiteTranslator> decoder(&translator);
   GuestAddr pc = start_pc;
   for (int count = 0;; count++) {
-    if (pc >= end_pc || count >= kMaxRegionInsns || !translator.has_room_for_recovery()) {
+    if (pc >= end_pc || count >= kMaxRegionInsns) {
       translator.ExitRegion(pc);
       break;
     }

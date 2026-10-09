@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <type_traits>
 
 #include "berberis/decoder/arm64/decoder.h"
 #include "berberis/guest_state/guest_addr.h"
@@ -38,5 +39,47 @@ InsnResult InterpretInsn(ThreadState* state) {
   interpreter.FinalizeInsn();
   return interpreter.Result();
 }
+
+namespace {
+
+template <typename Args>
+void Dispatch(arm64::Interpreter& interpreter, const Args& args) {
+  if constexpr (std::is_same_v<Args, arm64::SimdArgs>) {
+    interpreter.Simd(args);
+  } else if constexpr (std::is_same_v<Args, arm64::SimdStructArgs>) {
+    interpreter.SimdStruct(args);
+  } else if constexpr (std::is_same_v<Args, arm64::OrderedArgs>) {
+    interpreter.Ordered(args);
+  } else if constexpr (std::is_same_v<Args, arm64::AtomicArgs>) {
+    interpreter.Atomic(args);
+  } else if constexpr (std::is_same_v<Args, arm64::DataProc1Args>) {
+    interpreter.DataProc1(args);
+  } else if constexpr (std::is_same_v<Args, arm64::DataProc2Args>) {
+    interpreter.DataProc2(args);
+  } else if constexpr (std::is_same_v<Args, arm64::SystemRegisterArgs>) {
+    interpreter.SystemRegister(args);
+  } else {
+    static_assert(std::is_same_v<Args, arm64::BarrierArgs>);
+    interpreter.Barrier(args);
+  }
+}
+
+}  // namespace
+
+template <typename Args>
+bool ExecuteDecoded(ThreadState* state, const Args& args) {
+  arm64::Interpreter interpreter(state);
+  Dispatch(interpreter, args);
+  return interpreter.Result() == InsnResult::kStop;
+}
+
+template bool ExecuteDecoded(ThreadState*, const arm64::SimdArgs&);
+template bool ExecuteDecoded(ThreadState*, const arm64::SimdStructArgs&);
+template bool ExecuteDecoded(ThreadState*, const arm64::OrderedArgs&);
+template bool ExecuteDecoded(ThreadState*, const arm64::AtomicArgs&);
+template bool ExecuteDecoded(ThreadState*, const arm64::DataProc1Args&);
+template bool ExecuteDecoded(ThreadState*, const arm64::DataProc2Args&);
+template bool ExecuteDecoded(ThreadState*, const arm64::SystemRegisterArgs&);
+template bool ExecuteDecoded(ThreadState*, const arm64::BarrierArgs&);
 
 }  // namespace berberis

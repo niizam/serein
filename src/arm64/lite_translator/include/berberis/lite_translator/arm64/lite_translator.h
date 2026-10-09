@@ -7,6 +7,7 @@
 #define BERBERIS_LITE_TRANSLATOR_ARM64_LITE_TRANSLATOR_H_
 
 #include <cstdint>
+#include <vector>
 
 #include "berberis/assembler/machine_code.h"
 #include "berberis/assembler/x86_64.h"
@@ -60,10 +61,10 @@ class LiteTranslator {
   void LoadStoreImm(const LoadStoreImmArgs& args);
   void LoadStoreReg(const LoadStoreRegArgs& args);
   void LoadStorePair(const LoadStorePairArgs& args);
-  void Ordered(const OrderedArgs&) { Fail(); }
-  void Atomic(const AtomicArgs&) { Fail(); }
-  void Simd(const SimdArgs&) { Fail(); }
-  void SimdStruct(const SimdStructArgs&) { Fail(); }
+  void Ordered(const OrderedArgs& args);
+  void Atomic(const AtomicArgs& args);
+  void Simd(const SimdArgs& args);
+  void SimdStruct(const SimdStructArgs& args);
   void LogicalShifted(const LogicalShiftedArgs& args);
   void AddSubShifted(const AddSubShiftedArgs& args);
   void AddSubExtended(const AddSubExtendedArgs& args);
@@ -76,6 +77,12 @@ class LiteTranslator {
 
  private:
   void Fail();
+
+  // Runs the interpreter's semantics for this decoded instruction from the
+  // generated code (ExecuteDecoded); leaves the region if it raised an
+  // exception. For instructions without a template that don't branch.
+  template <typename Args>
+  void CallInterpreter(const Args& args);
 
   // Guest registers (kRegZR reads as 0, writes are dropped; kRegSP is SP).
   void LoadReg(Register dst, uint8_t reg, bool sf);
@@ -105,25 +112,25 @@ class LiteTranslator {
   uint32_t insn_start_ = 0;
   bool success_ = true;
   bool region_end_ = false;
-  // Recovery code: one exit per faulting-capable instruction, bound at the
-  // end of the region.
+  // Exits bound at the end of the region (EmitRecoveryCode). On the heap:
+  // translation may run on a 16 KiB host stack (GetStackSizeForTranslation;
+  // a vfork child translates on its GuestThread's stack).
   struct Recovery {
     Assembler::Label* label;
     GuestAddr pc;
   };
-  static constexpr int kMaxRecoveries = 512;
-  Recovery recoveries_[kMaxRecoveries];
-  int num_recoveries_ = 0;
+  // Host faults at recovery points: leave with the instruction's PC.
+  std::vector<Recovery> recoveries_;
   // Slow paths: the instruction runs in the interpreter instead (addresses
-  // the host can't fault precisely). Same bookkeeping as recoveries.
-  Recovery interpret_paths_[kMaxRecoveries];
-  int num_interpret_paths_ = 0;
+  // the host can't fault precisely).
+  std::vector<Recovery> interpret_paths_;
+  // Interpreter calls that raised an exception: the guest handler may
+  // already have run and moved the PC, so leave with insn_addr as it is.
+  std::vector<Assembler::Label*> raised_exits_;
 
  public:
   void EmitRecoveryCode();
-  bool has_room_for_recovery() const {
-    return num_recoveries_ < kMaxRecoveries - 4 && num_interpret_paths_ < kMaxRecoveries - 4;
-  }
+
 };
 
 }  // namespace berberis::arm64

@@ -127,8 +127,8 @@ add_library(bb_interpreter_arm64 STATIC
   interpreter/guest_memory_x86_64.cc)
 target_include_directories(bb_interpreter_arm64 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/interpreter/include)
 target_link_libraries(bb_interpreter_arm64
-  PUBLIC bp_libberberis_guest_state_arm64
-  PRIVATE bb_decoder_arm64 bb_kernel_api_arm64
+  PUBLIC bp_libberberis_guest_state_arm64 bb_decoder_arm64
+  PRIVATE bb_kernel_api_arm64
   PUBLIC bb_runtime_primitives_arm64)
 
 if(NOT ANDROID)  # host tests
