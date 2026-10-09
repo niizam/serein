@@ -24,6 +24,7 @@ add_library(bb_runtime_primitives_arm64 STATIC
   runtime_primitives/interpret_helpers_arm64.cc
   runtime_primitives/checks_arm64.cc
   runtime_primitives/virtual_guest_call_frame_arm64.cc
+  runtime_primitives/debug_trace.cc
   ${BB}/runtime_primitives/memory_region_reservation.cc)
 target_include_directories(bb_runtime_primitives_arm64 PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/runtime_primitives/include)
@@ -80,7 +81,7 @@ target_include_directories(bb_guest_os_primitives_arm64
   PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/guest_os_primitives/include
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/guest_os_primitives ${BB_GOP}
           ${CMAKE_SOURCE_DIR}/third_party/bionic/libc)
-target_link_libraries(bb_guest_os_primitives_arm64 PUBLIC
+target_link_libraries(bb_guest_os_primitives_arm64 PUBLIC bb_runtime_primitives_arm64
   bp_libberberis_guest_os_primitives_headers bp_libberberis_guest_abi_arm64
   bp_libberberis_guest_state_arm64 bp_libberberis_instrument_headers
   bp_libberberis_runtime_headers bp_libberberis_runtime_primitives_headers

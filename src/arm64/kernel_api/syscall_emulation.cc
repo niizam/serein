@@ -22,6 +22,7 @@
 #include <cerrno>
 
 #include "berberis/base/bit_util.h"
+#include "berberis/base/logging.h"
 #include "berberis/base/macros.h"
 #include "berberis/base/scoped_errno.h"
 #include "berberis/base/tracing.h"
@@ -32,6 +33,7 @@
 #include "berberis/kernel_api/main_executable_real_path_emulation.h"
 #include "berberis/kernel_api/runtime_bridge.h"
 #include "berberis/kernel_api/syscall_emulation_common.h"
+#include "berberis/runtime_primitives/arm64/debug_trace.h"
 
 // asm-generic ABI pieces shared with the riscv64 guest (identical layouts).
 #include "riscv64/epoll_emulation.h"
@@ -81,6 +83,11 @@ long RunGuestSyscall___NR_newfstatat(long arg_1, long arg_2, long arg_3, long ar
 // RunGuestSyscallImpl.
 #include "gen_syscall_emulation_arm64_to_x86_64-inl.h"
 
+// Opt-in tracing (debug_trace.h): every guest futex call before and after,
+// with the guest PC/LR, and every rt_sigaction.
+constexpr long kGuestNrFutex = 98;  // asm-generic
+constexpr long kGuestNrRtSigaction = 134;
+
 }  // namespace
 
 void RunGuestSyscall(ThreadState* state) {
@@ -93,6 +100,22 @@ void RunGuestSyscall(ThreadState* state) {
   if (kInstrumentSyscalls) {
     OnSyscall(state, guest_nr);
   }
+  if (guest_nr == kGuestNrRtSigaction && x[1] != 0 && arm64::DebugTraceEnabled()) {
+    // struct sigaction (arm64): handler, flags, restorer, mask.
+    const uint64_t* act = reinterpret_cast<const uint64_t*>(x[1]);
+    ALOGI("rt_sigaction tid=%d sig=%lu handler=0x%lx flags=0x%lx", gettid(),
+          static_cast<unsigned long>(x[0]), static_cast<unsigned long>(act[0]),
+          static_cast<unsigned long>(act[1]));
+  }
+  const long guest_sig = static_cast<long>(x[0]);
+  const bool trace = guest_nr == kGuestNrFutex && arm64::DebugTraceEnabled();
+  if (trace) {
+    ALOGI("futex tid=%d pc=0x%lx lr=0x%lx uaddr=0x%lx op=%lu val=0x%lx *uaddr=0x%x",
+          gettid(), static_cast<unsigned long>(state->cpu.insn_addr),
+          static_cast<unsigned long>(x[30]), static_cast<unsigned long>(x[0]),
+          static_cast<unsigned long>(x[1]), static_cast<unsigned long>(x[2]),
+          *reinterpret_cast<const unsigned*>(x[0]));
+  }
   long result = RunGuestSyscallImpl(guest_nr,
                                     static_cast<long>(x[0]),
                                     static_cast<long>(x[1]),
@@ -101,6 +124,18 @@ void RunGuestSyscall(ThreadState* state) {
                                     static_cast<long>(x[4]),
                                     static_cast<long>(x[5]));
   x[0] = static_cast<uint64_t>(result == -1 ? -errno : result);
+  if (trace) {
+    ALOGI("futex tid=%d done -> %ld", gettid(), static_cast<long>(x[0]));
+  }
+  if (guest_nr == kGuestNrRtSigaction && arm64::DebugTraceEnabled()) {
+    // What the kernel has for this signal now (raw syscall: no libsigchain).
+    struct {
+      uint64_t handler, flags, restorer, mask;
+    } host_old = {};
+    syscall(__NR_rt_sigaction, static_cast<int>(guest_sig), nullptr, &host_old, 8);
+    ALOGI("rt_sigaction tid=%d sig=%ld host handler=0x%lx flags=0x%lx", gettid(), guest_sig,
+          static_cast<unsigned long>(host_old.handler), static_cast<unsigned long>(host_old.flags));
+  }
   if (kInstrumentSyscalls) {
     OnSyscallReturn(state, guest_nr);
   }

@@ -1,5 +1,8 @@
 // Native half of the ARM64 NativeBridge test app (arm64-v8a only).
+#include <errno.h>
 #include <jni.h>
+#include <linux/futex.h>
+#include <sys/syscall.h>
 #include <math.h>
 #include <pthread.h>
 #include <setjmp.h>
@@ -70,6 +73,8 @@ volatile sig_atomic_t g_signal;
 
 void Handler(int sig) { g_signal = sig; }
 
+std::string GcSignalProtocol();
+
 // Pure-native checks; returns "" or a description of the first failure.
 jstring RunNativeChecks(JNIEnv* env, jclass) {
   std::string err;
@@ -103,7 +108,63 @@ jstring RunNativeChecks(JNIEnv* env, jclass) {
   if (g_signal != SIGUSR2) err += "signal;";
   // getpid through the syscall layer.
   if (getpid() <= 0) err += "getpid;";
+  err += GcSignalProtocol();
   return env->NewStringUTF(err.c_str());
+}
+
+// The Boehm GC thread-stop protocol (used by IL2CPP/Unity) around a futex
+// wait: SIGPWR's handler waits in sigsuspend for SIGXCPU; both handlers have
+// SA_RESTART, so the interrupted FUTEX_WAIT must restart: no EINTR.
+int g_futex_word;
+std::atomic<int> g_suspended, g_resumed, g_eintr;
+
+void GcRestartHandler(int) { g_resumed++; }
+
+void GcSuspendHandler(int) {
+  sigset_t mask;
+  sigfillset(&mask);
+  sigdelset(&mask, SIGXCPU);
+  g_suspended++;
+  sigsuspend(&mask);
+}
+
+void* FutexWaiter(void*) {
+  for (;;) {
+    long r = syscall(__NR_futex, &g_futex_word, FUTEX_WAIT_PRIVATE, 0, nullptr, nullptr, 0);
+    if (r == -1 && errno == EINTR) g_eintr++;
+    if (__atomic_load_n(&g_futex_word, __ATOMIC_SEQ_CST)) return nullptr;
+  }
+}
+
+std::string GcSignalProtocol() {
+  struct sigaction sa = {};
+  sa.sa_flags = SA_RESTART;
+  sigfillset(&sa.sa_mask);
+  sigdelset(&sa.sa_mask, SIGXCPU);
+  sa.sa_handler = GcSuspendHandler;
+  sigaction(SIGPWR, &sa, nullptr);
+  sigemptyset(&sa.sa_mask);
+  sa.sa_handler = GcRestartHandler;
+  sigaction(SIGXCPU, &sa, nullptr);
+  pthread_t t;
+  pthread_create(&t, nullptr, FutexWaiter, nullptr);
+  usleep(50000);
+  for (int i = 0; i < 20; i++) {
+    int before = g_suspended.load();
+    pthread_kill(t, SIGPWR);
+    while (g_suspended.load() == before) usleep(100);
+    usleep(1000);
+    pthread_kill(t, SIGXCPU);
+    usleep(2000);
+  }
+  __atomic_store_n(&g_futex_word, 1, __ATOMIC_SEQ_CST);
+  syscall(__NR_futex, &g_futex_word, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
+  pthread_join(t, nullptr);
+  if (g_eintr.load() != 0 || g_resumed.load() != 20) {
+    return "gc-signals(eintr=" + std::to_string(g_eintr.load()) +
+           ",resumed=" + std::to_string(g_resumed.load()) + ");";
+  }
+  return "";
 }
 
 }  // namespace

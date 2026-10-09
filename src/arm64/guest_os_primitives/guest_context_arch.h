@@ -82,6 +82,7 @@ class GuestContext {
   const Guest_sigset_t& GetSigmask() const { return ctx_.uc_sigmask; }
 
   void* ptr() { return &ctx_; }
+  static constexpr size_t kSize = 4560;  // sizeof(Guest_ucontext)
 
  private:
   // Same masks as the interpreter's MSR FPCR/FPSR (interpreter_impl.h).
@@ -135,6 +136,7 @@ class GuestContext {
 
   // sizeof(ucontext_t) is 4560 with glibc and bionic on arm64.
   CHECK_STRUCT_LAYOUT(Guest_ucontext, 4560 * 8, 128);
+  static_assert(sizeof(Guest_ucontext) == kSize);
   CHECK_FIELD_LAYOUT(Guest_ucontext, uc_flags, 0, 64);
   CHECK_FIELD_LAYOUT(Guest_ucontext, uc_link, 64, 64);
   CHECK_FIELD_LAYOUT(Guest_ucontext, uc_stack, 128, 192);
