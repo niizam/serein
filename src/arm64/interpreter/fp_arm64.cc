@@ -603,6 +603,154 @@ void RawFraction(unsigned size, uint64_t op, uint64_t* fraction, int* exp) {
 
 constexpr uint64_t kFrac52Mask = (uint64_t{1} << 52) - 1;
 
+// ---- Host-FP fast path (x86-64 SSE/FMA3) ----
+//
+// For binary32/binary64 with FPCR's defaults (round to nearest, FZ = 0) the
+// host computes the same IEEE 754 result as FPRound, and its inexact flag is
+// FPSR.IXC. Arm and x86 differ only where NaNs are produced (Arm's default NaN
+// is positive), in tininess detection, and in how DN/FZ/AHP apply, so any
+// NaN operand, any infinite or NaN result, and any result in the lowest
+// normal binade or below (except an exact zero) take the software path. The
+// host runs with a clean MXCSR (all exceptions masked, round to nearest, no
+// FTZ/DAZ); we only go fast if the thread's MXCSR has those settings already.
+#if defined(__x86_64__)
+
+constexpr uint32_t kMxcsrDefault = 0x1f80;
+constexpr uint32_t kMxcsrFlags = 0x3f;
+constexpr uint32_t kMxcsrPe = 0x20;
+
+enum class HostOp { kAdd, kSub, kMul, kDiv, kSqrt, kMulAdd };
+
+bool HostFmaAvailable() {
+  static const bool available = [] {
+    __builtin_cpu_init();  // may not have run yet (static initialization order)
+    return __builtin_cpu_supports("fma") != 0;
+  }();
+  return available;
+}
+
+template <typename T>
+uint32_t HostCompute(HostOp op, T* acc, T b, T c) {
+  constexpr bool kDouble = sizeof(T) == 8;
+  uint32_t clean = kMxcsrDefault;
+  uint32_t after;
+  // ldmxcsr/op/stmxcsr in one asm statement so nothing moves between them.
+  switch (op) {
+    case HostOp::kAdd:
+      if constexpr (kDouble) {
+        asm volatile("ldmxcsr %2\n\taddsd %3, %0\n\tstmxcsr %1" : "+x"(*acc), "=m"(after) : "m"(clean), "x"(b));
+      } else {
+        asm volatile("ldmxcsr %2\n\taddss %3, %0\n\tstmxcsr %1" : "+x"(*acc), "=m"(after) : "m"(clean), "x"(b));
+      }
+      break;
+    case HostOp::kSub:
+      if constexpr (kDouble) {
+        asm volatile("ldmxcsr %2\n\tsubsd %3, %0\n\tstmxcsr %1" : "+x"(*acc), "=m"(after) : "m"(clean), "x"(b));
+      } else {
+        asm volatile("ldmxcsr %2\n\tsubss %3, %0\n\tstmxcsr %1" : "+x"(*acc), "=m"(after) : "m"(clean), "x"(b));
+      }
+      break;
+    case HostOp::kMul:
+      if constexpr (kDouble) {
+        asm volatile("ldmxcsr %2\n\tmulsd %3, %0\n\tstmxcsr %1" : "+x"(*acc), "=m"(after) : "m"(clean), "x"(b));
+      } else {
+        asm volatile("ldmxcsr %2\n\tmulss %3, %0\n\tstmxcsr %1" : "+x"(*acc), "=m"(after) : "m"(clean), "x"(b));
+      }
+      break;
+    case HostOp::kDiv:
+      if constexpr (kDouble) {
+        asm volatile("ldmxcsr %2\n\tdivsd %3, %0\n\tstmxcsr %1" : "+x"(*acc), "=m"(after) : "m"(clean), "x"(b));
+      } else {
+        asm volatile("ldmxcsr %2\n\tdivss %3, %0\n\tstmxcsr %1" : "+x"(*acc), "=m"(after) : "m"(clean), "x"(b));
+      }
+      break;
+    case HostOp::kSqrt:
+      if constexpr (kDouble) {
+        asm volatile("ldmxcsr %2\n\tsqrtsd %0, %0\n\tstmxcsr %1" : "+x"(*acc), "=m"(after) : "m"(clean));
+      } else {
+        asm volatile("ldmxcsr %2\n\tsqrtss %0, %0\n\tstmxcsr %1" : "+x"(*acc), "=m"(after) : "m"(clean));
+      }
+      break;
+    case HostOp::kMulAdd:  // *acc = *acc + b * c, one rounding
+      if constexpr (kDouble) {
+        asm volatile("ldmxcsr %2\n\tvfmadd231sd %4, %3, %0\n\tstmxcsr %1"
+                     : "+x"(*acc), "=m"(after) : "m"(clean), "x"(b), "x"(c));
+      } else {
+        asm volatile("ldmxcsr %2\n\tvfmadd231ss %4, %3, %0\n\tstmxcsr %1"
+                     : "+x"(*acc), "=m"(after) : "m"(clean), "x"(b), "x"(c));
+      }
+      break;
+  }
+  return after;
+}
+
+template <typename T, typename Bits>
+bool HostFastPathTyped(Env& env, HostOp op, Bits a, Bits b, Bits c, uint64_t* result) {
+  constexpr int kMantBits = sizeof(T) == 8 ? 52 : 23;
+  constexpr Bits kExpMax = sizeof(T) == 8 ? 0x7ff : 0xff;
+  constexpr Bits kSign = Bits{1} << (sizeof(T) * 8 - 1);
+  auto is_nan = [](Bits x) {
+    return ((x >> kMantBits) & kExpMax) == kExpMax && (x & ((Bits{1} << kMantBits) - 1)) != 0;
+  };
+  if (is_nan(a) || is_nan(b) || is_nan(c)) {
+    return false;
+  }
+  uint32_t mxcsr;
+  asm volatile("stmxcsr %0" : "=m"(mxcsr));
+  if ((mxcsr & ~kMxcsrFlags) != kMxcsrDefault) {
+    return false;
+  }
+  T acc, tb, tc;
+  // For MulAdd: a = addend, b and c the factors.
+  __builtin_memcpy(&acc, &a, sizeof(T));
+  __builtin_memcpy(&tb, &b, sizeof(T));
+  __builtin_memcpy(&tc, &c, sizeof(T));
+  uint32_t after = HostCompute(op, &acc, tb, tc);
+  Bits r;
+  __builtin_memcpy(&r, &acc, sizeof(T));
+  Bits exp = (r >> kMantBits) & kExpMax;
+  if (exp == kExpMax) {
+    return false;  // overflow, infinities, invalid operations
+  }
+  if (exp <= 1 && ((r & ~kSign) != 0 || (after & kMxcsrPe))) {
+    return false;  // tiny (or underflowed to zero): Arm's tininess rules
+  }
+  if (after & kMxcsrPe) {
+    env.flags |= kFpsrIxc;
+  }
+  *result = r;
+  return true;
+}
+
+bool HostFastPath(Env& env, unsigned size, HostOp op, uint64_t a, uint64_t b, uint64_t c,
+                  uint64_t* result) {
+  if ((env.fpcr & (kFpcrFz | (3u << kFpcrRModeShift))) != 0) {
+    return false;
+  }
+  if (op == HostOp::kMulAdd && !HostFmaAvailable()) {
+    return false;
+  }
+  // size: log2 of the byte width (GetFormat).
+  if (size == 3) {
+    return HostFastPathTyped<double, uint64_t>(env, op, a, b, c, result);
+  }
+  if (size == 2) {
+    return HostFastPathTyped<float, uint32_t>(env, op, static_cast<uint32_t>(a),
+                                              static_cast<uint32_t>(b),
+                                              static_cast<uint32_t>(c), result);
+  }
+  return false;
+}
+
+#else
+
+enum class HostOp { kAdd, kSub, kMul, kDiv, kSqrt, kMulAdd };
+bool HostFastPath(Env&, unsigned, HostOp, uint64_t, uint64_t, uint64_t, uint64_t*) {
+  return false;
+}
+
+#endif
+
 }  // namespace
 
 uint64_t Neg(unsigned size, uint64_t op) {
@@ -619,14 +767,23 @@ bool IsNaN(unsigned size, uint64_t op) {
 }
 
 uint64_t Add(Env& env, unsigned size, uint64_t op1, uint64_t op2) {
+  if (uint64_t r; HostFastPath(env, size, HostOp::kAdd, op1, op2, 0, &r)) {
+    return r;
+  }
   return AddImpl(env, size, op1, op2, false);
 }
 
 uint64_t Sub(Env& env, unsigned size, uint64_t op1, uint64_t op2) {
+  if (uint64_t r; HostFastPath(env, size, HostOp::kSub, op1, op2, 0, &r)) {
+    return r;
+  }
   return AddImpl(env, size, op1, op2, true);
 }
 
 uint64_t Mul(Env& env, unsigned size, uint64_t op1, uint64_t op2) {
+  if (uint64_t r; HostFastPath(env, size, HostOp::kMul, op1, op2, 0, &r)) {
+    return r;
+  }
   return MulImpl(env, size, op1, op2, false);
 }
 
@@ -635,6 +792,9 @@ uint64_t MulX(Env& env, unsigned size, uint64_t op1, uint64_t op2) {
 }
 
 uint64_t Div(Env& env, unsigned size, uint64_t op1, uint64_t op2) {
+  if (uint64_t r; HostFastPath(env, size, HostOp::kDiv, op1, op2, 0, &r)) {
+    return r;
+  }
   Value v1 = Unpack(env, size, op1);
   Value v2 = Unpack(env, size, op2);
   uint64_t result;
@@ -662,6 +822,9 @@ uint64_t Div(Env& env, unsigned size, uint64_t op1, uint64_t op2) {
 }
 
 uint64_t Sqrt(Env& env, unsigned size, uint64_t op) {
+  if (uint64_t r; HostFastPath(env, size, HostOp::kSqrt, op, 0, 0, &r)) {
+    return r;
+  }
   Value v = Unpack(env, size, op);
   if (v.IsNaN()) {
     return ProcessNaN(env, size, v.type, op);
@@ -687,6 +850,9 @@ uint64_t Sqrt(Env& env, unsigned size, uint64_t op) {
 }
 
 uint64_t MulAdd(Env& env, unsigned size, uint64_t addend, uint64_t op1, uint64_t op2) {
+  if (uint64_t r; HostFastPath(env, size, HostOp::kMulAdd, addend, op1, op2, &r)) {
+    return r;
+  }
   return MulAddImpl(env, size, addend, op1, op2);
 }
 
