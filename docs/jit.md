@@ -1,0 +1,230 @@
+# ARM64 lite translator (M6)
+
+The first JIT tier for ARM64 guests: translate guest regions to x86-64 one
+instruction template at a time, with no IR and no register allocation across
+instructions. Anything not translated runs in the interpreter, so coverage
+can grow instruction by instruction without ever breaking a program.
+Semantics come from the Arm ARM; structure follows upstream Berberis's riscv64
+lite translator.
+
+## Why, and the target
+
+Baseline ([roadmap.md](roadmap.md#m5-summary-2026-10-09)): the interpreter is
+~115× slower than native x86-64 on `tests/bench/cpu_bench.c`. Profile (`perf`,
+interpreter, `cpu_bench`): software FP ~30%, decoding ~20% (every execution
+decodes again), dispatch ~15% (`HandleInterpret`, `InterpretInsn`, pending
+signal checks); executing the semantics is the small part. Exit criterion:
+within 4× of native x86-64 on `cpu_bench`, all tests unchanged with the
+translator on.
+
+## Pieces (all upstream unless marked "ours")
+
+| Piece | Source |
+|---|---|
+| x86-64 assembler, `MachineCode`, labels, recovery points | `assembler/`, `MacroAssembler` |
+| Region exits: direct dispatch (chaining via the translation cache), indirect dispatch, exit to the runtime, syscalls, pending-signal checks | `code_gen_lib/all_to_x86_64/code_gen_lib.cc` |
+| Code pool, `InstallTranslated` | `runtime_primitives/code_pool.cc`, runtime |
+| Fault recovery: host fault at a recovery point → recovery code stores the guest PC and leaves generated code | `runtime_primitives/recovery_code.cc` + `HandleHostSignal` |
+| Decoder | ours: `Decoder<Listener>` from M2–M4; the translator is a second listener next to `Interpreter` |
+| `LiteTranslator` (one method per decoder callback, emitting x86-64) | ours: `src/arm64/lite_translator/` |
+| Region driver, translation-mode switch | ours: `src/arm64/lite_translator/lite_translate_region.cc`, `src/arm64/runtime/translator.cc` |
+
+## Conventions in generated code
+
+- `rbp` = `ThreadState*` (upstream convention; `code_gen_lib` relies on it).
+- Guest state lives in memory: every instruction loads its operands from
+  `ThreadState::cpu` into scratch registers and stores its result back. So
+  the state is precise at every instruction boundary, and a fault or exit
+  anywhere needs only `insn_addr`. Caching guest registers in host registers
+  within a region is a later step (upstream's `register_maintainer`).
+- Scratch registers: caller-saved ones (`rax rcx rdx rsi rdi r8–r11`).
+- XZR/WZR reads as 0 and writes are dropped; SP (register 31 where the
+  encoding means SP) is `cpu.sp`.
+- `insn_addr` is written only when leaving generated code (exits, recovery,
+  syscalls, helper calls that may look at it).
+
+### NZCV
+
+`CPUState::flags` already uses x86's layout on x86-64 hosts (N = bit 15,
+Z = 14, C = 8, V = 0): exactly what `lahf; seto al` produce in `ax`. So
+`ADDS`/`ADCS` store flags with two instructions after the x86 add. For
+`SUBS`/`CMP`/`SBCS` Arm's C is NOT borrow, the inverse of x86's CF: `cmc`
+first. Flag-setting logical ops (`ANDS`/`TST`/`BICS`) clear C and V, as x86's
+`and`/`test` do.
+
+To test a condition: `mov ax, [flags]; add al, 0x7f` (sets OF iff V) then
+`sahf` (SF, ZF, CF from N, Z, C), then x86 `jcc`/`setcc`. Arm EQ/NE/MI/PL/
+VS/VC/GE/LT/GT/LE map to E/NE/S/NS/O/NO/GE/L/G/LE; CS/CC map to B/AE (CF
+holds Arm's C, not a borrow). HI (C ∧ ¬Z) and LS (¬C ∨ Z) have no x86
+equivalent and take two branches. AL/NV are always true.
+
+### Memory
+
+- Guest addresses are host addresses (shared address space). Top Byte
+  Ignore: the effective address has bits 63:56 cleared (EL0, TTBR0 half), as
+  the interpreter does (`shl 8; shr 8`). Android 11 tags heap pointers, so
+  this is needed on every access through a register that may hold one.
+- Each access is a recovery point. A host fault there runs recovery code
+  that writes the instruction's PC to `insn_addr` and leaves generated code;
+  the guest signal is then delivered with the state of that instruction.
+  Known difference from the interpreter: `si_addr`/`si_code` come from the
+  host fault (identical for ordinary unmapped/protected canonical addresses;
+  a non-canonical address gives the host's `SI_KERNEL`, the interpreter's
+  `SEGV_MAPERR`).
+- Alignment-checked accesses (exclusives, atomics, LSE) stay in the
+  interpreter at first.
+
+### Regions
+
+- A region starts at the requested PC and extends over straight-line code
+  until a branch (translated, then the region ends), an untranslatable
+  instruction (the region ends before it), the end of the executable range
+  or page, or a length cap.
+- Untranslatable first instruction: the PC stays `kEntryInterpret`, and the
+  interpreter runs it (and following interpret-only instructions) as today.
+- Exits: direct branches use `EmitDirectDispatch` (pending-signal check
+  included), so translated regions chain through the translation cache;
+  register branches (`BR`, `BLR`, `RET`) use `EmitIndirectDispatch`; `SVC`
+  uses `EmitSyscall`.
+- Self-modifying code: guest code is invalidated in the translation cache on
+  `munmap`/`mprotect` (upstream does this for every guest) and on `IC IVAU`
+  (ours; JITs such as Mono and LuaJIT run it after writing code).
+
+### Translation mode
+
+`BERBERIS_TRANSLATION_MODE` (host) or the property
+`debug.berberis.translation_mode` (device): `lite` (the default since
+2026-10-09: lite translator, interpreter fallback) or `interpret-only`.
+
+## Order of work
+
+1. Skeleton: region driver, mode switch, exits; integer data processing
+   (add/sub/logical/move-wide/bitfield/extract/conditional select and
+   compare/PC-relative), all branches, integer loads/stores (immediate,
+   register offset, pair, literal). Validation: every host test, the M3
+   suite, `insn_selftest` and the M4 fuzzer's integer classes with
+   `BERBERIS_TRANSLATION_MODE=lite`, identical to the interpreter.
+2. Helper calls instead of region ends for instructions without a template
+   (pre-decoded arguments baked into the region, the interpreter's semantic
+   function called directly): removes decode and dispatch cost everywhere.
+3. FP/SIMD templates with a host-FP fast path (default FPCR, no NaN
+   operands), falling back to `fp_arm64` otherwise; `fp_selftest` and the
+   fuzzer's FP classes must stay identical to qemu.
+4. Guest register caching within a region; profiling counters for the later
+   optimizing tier (M8).
+
+## Status
+
+**Step 1 done (2026-10-09)** behind `BERBERIS_TRANSLATION_MODE=lite`
+(`src/arm64/lite_translator/`): templates for integer data processing
+(add/sub all forms incl. carry, logical, move-wide, bitfield, extract,
+conditional select/compare, multiply incl. long/high, divide, variable
+shifts, CLZ, REV), all branches, integer and SIMD&FP register loads/stores
+(immediate, register offset, literal, pairs), `TPIDR_EL0`, DMB/DSB/ISB.
+Still interpreted (the region ends before them): SIMD&FP data processing,
+exclusives/atomics/acquire-release, SVC/BRK, cache maintenance (`IC IVAU`
+now invalidates translations), other system registers, RBIT/REV16/REV32/CLS,
+CRC32.
+
+- Validation with the translator on: all 27 host tests (M3 suite with
+  faults and signals, `insn_selftest`, `fp_selftest`, the RWX
+  self-modifying-code case in `tests/m3/mmap.c`), and every fuzzer class
+  (3×10⁵ iterations each) identical to qemu except one `ldst_atomic` fault
+  inside the runtime's code pool (the known shared-address-space case,
+  [arm64-port.md](arm64-port.md#differential-fuzzing-m4)).
+- Fault address details: a Q-register STP is one 32-byte AVX store (nothing
+  written on a fault, fault address = first faulting byte); addresses at or
+  above 2^47 take a slow path that runs the instruction in the interpreter,
+  which raises `SEGV_MAPERR` as Linux does.
+- `cpu_bench`: lz+crc 0.83 → 0.040 s, sort 1.14 → 0.061 s (~20×); fp 2.66 →
+  3.0 s (still interpreted, and each FP instruction now ends a region).
+
+**Host-FP fast path (2026-10-09)**, in the FP core (`fp_arm64.cc`), so the
+interpreter and later translator helpers both use it: binary32/binary64
+Add/Sub/Mul/Div/Sqrt/MulAdd run on SSE/FMA3 with a clean MXCSR when FPCR has
+its defaults (round to nearest, FZ = 0) and the thread's MXCSR is the
+default; x86's inexact flag becomes FPSR.IXC. NaN operands, infinite/NaN
+results and results in the lowest normal binade or below (other than exact
+zeros) go to the software path, which covers Arm's default NaN, tininess
+and DN/FZ/AHP rules. `fp_selftest` (6 FPCR settings) and every FP/SIMD
+fuzzer class (5×10⁵ iterations) stay identical to qemu. `cpu_bench` fp:
+2.6 → 1.3 s.
+
+**Step 2 done (2026-10-09): interpreter calls instead of region ends.**
+Instructions without a template (SIMD&FP data processing, SIMD structure
+loads/stores, exclusives, LSE atomics, acquire/release, CRC32, RBIT/REV16/
+REV32/CLS, CLREX, system registers other than TPIDR_EL0) no longer end the
+region: the region calls `ExecuteDecoded(state, args)` (interpreter
+library) with the decoded arguments baked in, so there is no decode or
+dispatch per instruction. `insn_addr` is stored first and residence is
+"outside generated code" during the call, as for syscalls. If the call
+raised an exception, the region exits with `insn_addr` as it is then:
+`RaiseSynchronousGuestSignal` runs the guest handler at once, and the
+handler may have moved the PC (exiting with the instruction's own PC made a
+SIGBUS handler loop forever). Still ending regions: SVC, BRK, cache
+maintenance, undefined encodings.
+
+- Translation must fit in a 16 KiB host stack
+  (`GetStackSizeForTranslation`): a vfork child translates on its
+  GuestThread's stack. The translator's per-region lists are on the heap; a
+  stack overflow there killed the child mid-translation and left the
+  region "being translated" forever (the parent then spun in the
+  dispatcher).
+- Decoded arguments are heap copies that live as long as the process
+  (a few bytes per translated instruction; not freed on invalidation yet).
+- Validation as for step 1: 27/27 host tests in both modes, fuzzer classes
+  identical to qemu except the known code-pool case, JNI test APK 7/7 on
+  the AVD in lite mode.
+- `cpu_bench` (lite): lz+crc 0.03 s, sort 0.05 s, fp 0.95 s, total 1.03 s
+  (interpreter: 4.6 s; native x86-64: 0.040 s).
+- FGO (data already downloaded) reaches its title screen in ~9 min with
+  step 1 (translator + interpreted FP).
+
+**FGO with step 2: title screen 83 s after launch** (data already
+downloaded; step 1: ~9 min; interpreter: tens of minutes). Lite translation
+is now the default; `interpret-only` stays available for comparison and
+debugging.
+
+**Step 3 (first part) done (2026-10-09): SIMD&FP templates**
+(`lite_translator_simd.cc`).
+- Bit-exact, unguarded: vector AND/ORR/EOR/BIC, integer ADD/SUB (all
+  sizes; scalar D), MOVI (vector), FMOV (register, immediate, to/from
+  general), FABS/FNEG, UMOV, INS (general, element), DUP (general S/D,
+  element), LD1/ST1 (multiple, one register per element; stores only when
+  one host store covers them: 8/16 bytes, or two Q registers with AVX).
+- FP arithmetic on SSE/FMA3: FADD/FSUB/FMUL/FDIV (scalar, vector), FMLA/FMLS
+  (vector, by element) and FMUL by element, FMADD/FMSUB/FNMADD/FNMSUB.
+  Guards at run time: FPCR == 0, FPSR.IXC already set, host MXCSR default;
+  after computing, any lane infinite/NaN/tiny/zero sends the instruction to
+  an out-of-line interpreter call from the unmodified registers. So the
+  first inexact operation of a program, special values and non-default
+  FPCR all take the exact path; ordinary arithmetic stays in SSE.
+- FP core fast path (interpreter calls): also skips its MXCSR round trip
+  once IXC is set (`fp::Env::ixc_set`).
+- Tests: `fp_selftest` now runs every case twice, FPSR clear and IXC
+  preset (golden output regenerated with qemu; identical in both modes),
+  and the fuzzer starts half its blocks with IXC set. All FP/SIMD classes
+  identical to qemu; `ldst_simd` differs only for an address inside the
+  runtime's code pool (the known shared-address-space case).
+- `cpu_bench`: fp 0.95 → 0.20 s, total 0.28 s (7× native; interpreter
+  4.6 s).
+
+**SIMD structure loads/stores (2026-10-09):** LD2/LD3/LD4 and ST2/ST3/ST4
+(one register group) via pshufb with masks built at translation time
+(loads: all chunks first, then de-interleave; stores: interleave, then one
+host store of at most 16 bytes, or 32 with AVX), single-lane LD1-LD4 (all
+elements into GPRs before any lane is written) and ST1, and LD1R. Larger
+stores (and LDnR with n > 1) stay in the interpreter. `ldst_simd` fuzzing:
+seeds 1-5 (1.25×10⁶ iterations) identical to qemu apart from the known
+code-pool address case.
+
+**M6 exit criterion (speed) met:** `cpu_bench` 0.138 s vs native x86-64
+0.040 s (3.5×; lz+crc 0.028, sort 0.044, fp 0.065). Interpreter: 4.6 s.
+
+**M6 done (2026-10-09).** Device re-check with all templates (translator on
+by default): JNI test APK 7/7; FGO title screen ~64 s after launch (83 s
+before the SIMD&FP templates). Left for M8 (optimizer): guest registers in
+host registers across instructions, region-level FP guards instead of
+per-instruction ones, templates for the remaining FP/SIMD forms (FCVT*,
+SCVTF, FCMP, permutes, widening/narrowing), SVC/cache maintenance inside
+regions.

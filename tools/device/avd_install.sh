@@ -4,7 +4,7 @@
 # libndk_translation.so (sdk_gphone_x86_64). Nothing in the system image
 # changes; a reboot restores the original.
 #
-#   tools/device/avd_install.sh [build_dir]     (default ~/build/berberis-android)
+#   tools/device/avd_install.sh [build_dir]     (default ~/build/serein-android)
 #
 # Our libraries go to /data/local/tmp/berberis/lib64, are copied to a tmpfs
 # (/mnt/berberis) that is overlaid on /system/lib64 in init's mount namespace,
@@ -14,7 +14,7 @@
 # (the files keep /data labels). Then the framework restarts.
 set -eu
 
-build=${1:-$HOME/build/berberis-android}
+build=${1:-$HOME/build/serein-android}
 dir=/data/local/tmp/berberis/lib64
 
 adb root >/dev/null

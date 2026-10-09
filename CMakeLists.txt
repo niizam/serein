@@ -11,8 +11,8 @@ project(berberis_arm LANGUAGES C CXX ASM)
 # Standalone (non-Soong) build of the Berberis subset we use, plus our ARM
 # guest work. See docs/design.md section 3 and docs/build.md.
 #
-#   cmake -S . -B ~/build/berberis-arm -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_COMPILER=clang
-#   ninja -C ~/build/berberis-arm && ctest --test-dir ~/build/berberis-arm
+#   cmake -S . -B ~/build/serein -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_COMPILER=clang
+#   ninja -C ~/build/serein && ctest --test-dir ~/build/serein
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

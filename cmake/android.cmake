@@ -1,6 +1,6 @@
 # Device flavour: Android NDK, x86_64 bionic (docs/build.md, "Device build").
 #
-#   cmake -S . -B ~/build/berberis-android -G Ninja \
+#   cmake -S . -B ~/build/serein-android -G Ninja \
 #     -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK/build/cmake/android.toolchain.cmake \
 #     -DANDROID_ABI=x86_64 -DANDROID_PLATFORM=30
 #

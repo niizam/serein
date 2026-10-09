@@ -14,7 +14,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 target=100000000
 shard=2000000
 jobs=12
-build=$HOME/build/berberis-arm
+build=$HOME/build/serein
 while getopts t:n:j:b: opt; do
   case $opt in
     t) target=$OPTARG ;;

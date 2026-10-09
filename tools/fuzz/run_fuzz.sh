@@ -16,7 +16,7 @@
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
-build=$HOME/build/berberis-arm
+build=$HOME/build/serein
 iterations=100000
 seed=1
 block=4
