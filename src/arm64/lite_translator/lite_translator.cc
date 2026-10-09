@@ -13,6 +13,7 @@
 #include "berberis/code_gen_lib/code_gen_lib.h"
 #include "berberis/guest_state/guest_state.h"
 #include "berberis/guest_state/guest_state_opaque.h"  // kPendingSignalsPresent
+#include "berberis/lite_translator/arm64/flags_liveness.h"
 #include "berberis/interpreter/arm64/interpreter.h"  // InterpretInsn
 #include "berberis/kernel_api/run_guest_syscall.h"
 #include "berberis/runtime_primitives/arm64/hwcap.h"
@@ -92,6 +93,7 @@ const LiteOptions& GetLiteOptions() {
       if (is("nofg")) o.region_fp_guards = false;
       if (is("noloop")) o.region_loops = false;
       if (is("nocb")) o.cb_superblocks = false;
+      if (is("nolf")) o.lazy_flags = false;
       p = end ? end + 1 : nullptr;
     }
     return o;
@@ -99,8 +101,9 @@ const LiteOptions& GetLiteOptions() {
   return options;
 }
 
-void LiteTranslator::BeginRegion(GuestAddr start, const LoopPlan* plan) {
+void LiteTranslator::BeginRegion(GuestAddr start, GuestAddr end, const LoopPlan* plan) {
   region_start_ = start;
+  region_limit_ = end;
   plan_ = plan;
   SetTbiIndex();
   if (plan != nullptr) {
@@ -146,6 +149,7 @@ bool DirtySubset(const LiteTranslator::RegCache& a, const LiteTranslator::RegCac
 
 void LiteTranslator::StartInsn(GuestAddr pc) {
   pc_ = pc;
+  insn_index_++;
   success_ = true;
   insn_start_ = as_.pc();
   flags_in_host_ = flags_set_here_ && GetLiteOptions().host_flags;
@@ -519,9 +523,46 @@ void LiteTranslator::ExtendReg(Register reg, Extend ext, uint8_t shift) {
 
 // ---- Flags ----
 
+bool LiteTranslator::FlagsDeadAfterNextReader() const {
+  // The next instruction must be translated in this region, right after this
+  // one, and read the host flags (LoadFlagsForCond).
+  GuestAddr next = pc_ + 4;
+  if (next >= region_limit_ || insn_index_ + 1 >= kMaxRegionInsns) {
+    return false;
+  }
+  uint32_t insn;
+  memcpy(&insn, ToHostAddr<const void>(next), sizeof(insn));
+  auto cond = static_cast<Cond>((insn >> 12) & 0xf);
+  if ((insn & 0xff000010) == 0x54000000) {  // B.cond
+    cond = static_cast<Cond>(insn & 0xf);
+    if (cond == Cond::kAL || cond == Cond::kNV) {
+      return false;
+    }
+    int64_t offset = static_cast<int64_t>(static_cast<int32_t>(insn << 8) >> 13) * 4;
+    return FlagsDeadAt(next + 4) && FlagsDeadAt(next + offset);
+  }
+  if ((insn & 0x3fe00000) == 0x1a800000) {  // CSEL, CSINC, CSINV, CSNEG
+    if (cond == Cond::kAL || cond == Cond::kNV || (insn & 0x20000800) != 0) {
+      return false;  // AL/NV don't read; S = 1 or op2<1> = 1 is unallocated
+    }
+    return FlagsDeadAt(next + 4);
+  }
+  if ((insn & 0x3fe00410) == 0x3a400000) {  // CCMN, CCMP: write all of NZCV
+    return true;
+  }
+  return false;
+}
+
 void LiteTranslator::StoreFlags(bool inverted_carry) {
   if (inverted_carry) {
     as_.Cmc();
+  }
+  if (GetLiteOptions().host_flags && GetLiteOptions().lazy_flags && !keep_flags_stored_ &&
+      FlagsDeadAfterNextReader()) {
+    // Lazy flags (docs/jit.md): the next instruction reads NZCV from the host
+    // flags and nothing reads them after it, so they needn't be stored.
+    flags_set_here_ = true;
+    return;
   }
   as_.Lahf();                               // AH = SF:ZF:x:AF:x:PF:x:CF
   as_.Setcc(Condition::kOverflow, as_.rax);  // AL = OF
@@ -876,7 +917,10 @@ void LiteTranslator::CondCompare(const CondCompareArgs& args) {
     Condition cond = LoadFlagsForCond(args.cond);
     as_.Jcc(Invert(cond), *fail);
   }
+  // With two paths the next instruction reads NZCV from memory: store it.
+  keep_flags_stored_ = fail != nullptr;
   EmitAddSub(args.sf, args.sub, /*set_flags=*/true, as_.rcx, as_.rdx);
+  keep_flags_stored_ = false;
   if (fail) {
     as_.Jmp(*done);
     as_.Bind(fail);

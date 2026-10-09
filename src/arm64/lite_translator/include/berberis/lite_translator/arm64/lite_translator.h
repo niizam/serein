@@ -23,7 +23,8 @@ namespace berberis::arm64 {
 // property debug.berberis.lite_opts (device) or BERBERIS_LITE_OPTS (host),
 // comma-separated: nog (no GPR cache), nov (no V cache), nosb (regions end
 // at conditional branches), nof (flags not reused from host EFLAGS), nofg
-// (FP guards on every instruction).
+// (FP guards on every instruction), nolf (NZCV always stored, even when
+// dead: no lazy flags).
 struct LiteOptions {
   bool gpr_cache = true;
   bool v_cache = true;
@@ -32,6 +33,7 @@ struct LiteOptions {
   bool region_fp_guards = true;
   bool region_loops = true;      // noloop: branches to the region start exit
   bool cb_superblocks = true;    // nocb: CBZ/CBNZ/TBZ/TBNZ end the region
+  bool lazy_flags = true;        // nolf: always store NZCV
 };
 const LiteOptions& GetLiteOptions();
 
@@ -67,9 +69,13 @@ class LiteTranslator {
 
   // ---- Region driver interface ----
 
-  // Once, before the first instruction. With a plan, the region starts by
-  // loading the plan's registers and branches back to the start keep them.
-  void BeginRegion(GuestAddr start, const LoopPlan* plan);
+  // At most this many instructions per region.
+  static constexpr int kMaxRegionInsns = 256;
+
+  // Once, before the first instruction; instructions from end on aren't
+  // translated in this region. With a plan, the region starts by loading
+  // the plan's registers and branches back to the start keep them.
+  void BeginRegion(GuestAddr start, GuestAddr end, const LoopPlan* plan);
   // What this translation saw at branches back to the region start.
   const LoopPlan& recorded_loop_plan() const { return recorded_plan_; }
 
@@ -234,6 +240,9 @@ class LiteTranslator {
   // instruction may use them instead of reloading (flags_in_host_). The
   // stored word keeps x86's AF/PF/bit-1 noise: readers test single bits.
   void StoreFlags(bool inverted_carry);
+  // StoreFlags may skip the store: the next instruction reads the host flags
+  // and NZCV is dead after it (flags_liveness.h).
+  bool FlagsDeadAfterNextReader() const;
   void StoreNzcvConstant(uint8_t nzcv);
   // Loads the guest NZCV into the host flags (clobbers rax and r11) unless
   // they are there already, and returns the x86 condition equivalent to
@@ -270,6 +279,8 @@ class LiteTranslator {
 
   Assembler as_;
   GuestAddr region_start_ = 0;
+  GuestAddr region_limit_ = 0;  // first address not translated here
+  int insn_index_ = -1;  // of the current instruction in the region
   const LoopPlan* plan_ = nullptr;
   Assembler::Label* loop_head_ = nullptr;
   LoopPlan recorded_plan_;
@@ -279,6 +290,7 @@ class LiteTranslator {
   bool fp_checked_ = false;    // FPCR, FPSR.IXC and MXCSR
   bool fpcr_checked_ = false;  // FPCR
   bool flags_set_here_ = false;  // this instruction left NZCV in the host flags
+  bool keep_flags_stored_ = false;  // StoreFlags must store (no lazy flags)
   GuestAddr pc_ = 0;
   uint32_t insn_start_ = 0;
   bool success_ = true;

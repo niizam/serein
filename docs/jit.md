@@ -559,3 +559,42 @@ returns into region code). That replaces `mov; shl 8; shr 8`, or `shl; shr`
 after a `LEA`. Without BMI2 the shifts remain. The LD4 single-structure
 template used r10 as its fourth scratch and now uses r11. `cpu_bench`
 0.065–0.067 s (native 0.038–0.040 s, about 1.7x); sort 0.021 s.
+
+### Lazy flags (2026-10-10)
+
+A flag-setting instruction stored NZCV (`cmc; lahf; seto; mov`) even when
+the next instruction read it straight from the host flags and nothing
+read it afterwards: about a quarter of the sort loop's time.
+
+`StoreFlags` now skips the store (keeping only the `cmc` that the host-flag
+reader needs) when:
+- the next instruction is translated in the same region and reads the host
+  flags (`B.cond`, the `CSEL` family, `CCMP`/`CCMN`; never with AL/NV); and
+- NZCV is dead after it, on every path: for `B.cond` both the fall-through
+  and the target (`CCMP` writes all four flags itself).
+
+`FlagsDeadAt` (`flags_liveness.cc`) scans guest code with a small decoder
+consumer, within a budget of 32 instructions over all paths:
+- a full write (`ADDS`/`SUBS`/`ANDS`/`BICS`, `FCMP`, `MSR NZCV`) ends a path
+  as dead;
+- `BL`, `BLR`, `RET` end it as dead too: AAPCS64 neither passes nor
+  preserves NZCV across calls;
+- `B` is followed, and `CBZ`/`TBZ` scan both successors;
+- any reader, `BR`, `SVC`/`BRK`, undefined or unmapped code, or an exhausted
+  budget counts as live.
+
+`CCMP` with a real condition keeps storing (`keep_flags_stored_`): it has a
+path that stores a constant, so its reader takes NZCV from memory.
+
+Semantics: NZCV in ThreadState may be stale where it's dead. A signal
+delivered in between sees that stale value in the ucontext, but the
+interrupted code writes NZCV before reading it, so only a handler that
+inspects `pstate` itself could notice. Code jumped to with live flags
+against AAPCS (a callee reading NZCV on entry) would also see stale flags.
+The scan reads guest code outside the translated region, and changes to that
+code don't invalidate the translation (as with in-region loops).
+`debug.berberis.lite_opts=nolf` turns this off.
+
+`cpu_bench` 0.065 → 0.059 s (native 0.038–0.040 s, about 1.5x); sort 0.021
+→ 0.016 s. Test `arm64_m3_flags` (flags live on one path or another, across
+a faulting load, dead at a call) agrees with qemu with and without `nolf`.

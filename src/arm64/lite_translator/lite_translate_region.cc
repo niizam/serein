@@ -9,13 +9,9 @@
 
 namespace berberis::arm64 {
 
-namespace {
-
 // Regions follow the fall-through path across conditional branches (taken
-// branches exit) and end at unconditional branches.
-constexpr int kMaxRegionInsns = 256;
-
-}  // namespace
+// branches exit) and end at unconditional branches, after
+// LiteTranslator::kMaxRegionInsns instructions or before end_pc.
 
 std::tuple<bool, GuestAddr> TryLiteTranslateRegion(GuestAddr start_pc,
                                                    GuestAddr end_pc,
@@ -24,10 +20,10 @@ std::tuple<bool, GuestAddr> TryLiteTranslateRegion(GuestAddr start_pc,
                                                    LiteTranslator::LoopPlan* recorded) {
   LiteTranslator translator(machine_code);
   Decoder<LiteTranslator> decoder(&translator);
-  translator.BeginRegion(start_pc, plan);
+  translator.BeginRegion(start_pc, end_pc, plan);
   GuestAddr pc = start_pc;
   for (int count = 0;; count++) {
-    if (pc >= end_pc || count >= kMaxRegionInsns) {
+    if (pc >= end_pc || count >= LiteTranslator::kMaxRegionInsns) {
       translator.ExitRegion(pc);
       break;
     }

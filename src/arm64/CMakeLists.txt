@@ -150,7 +150,8 @@ add_library(bb_lite_translator_arm64 STATIC
   lite_translator/lite_translator_atomic.cc
   lite_translator/lite_translator_simd_int.cc
   lite_translator/lite_translator_fp.cc
-  lite_translator/lite_translate_region.cc)
+  lite_translator/lite_translate_region.cc
+  lite_translator/flags_liveness.cc)
 target_include_directories(bb_lite_translator_arm64 PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/lite_translator/include)
 target_link_libraries(bb_lite_translator_arm64 PUBLIC
