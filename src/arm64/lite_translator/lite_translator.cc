@@ -153,7 +153,9 @@ void LiteTranslator::StartInsn(GuestAddr pc) {
   success_ = true;
   insn_start_ = as_.pc();
   flags_in_host_ = flags_set_here_ && GetLiteOptions().host_flags;
+  host_carry_is_borrow_ = flags_in_host_ && borrow_set_here_;
   flags_set_here_ = false;
+  borrow_set_here_ = false;
 }
 
 void LiteTranslator::Fail() {
@@ -554,15 +556,17 @@ bool LiteTranslator::FlagsDeadAfterNextReader() const {
 }
 
 void LiteTranslator::StoreFlags(bool inverted_carry) {
-  if (inverted_carry) {
-    as_.Cmc();
-  }
   if (GetLiteOptions().host_flags && GetLiteOptions().lazy_flags && !keep_flags_stored_ &&
       FlagsDeadAfterNextReader()) {
     // Lazy flags (docs/jit.md): the next instruction reads NZCV from the host
-    // flags and nothing reads them after it, so they needn't be stored.
+    // flags and nothing reads them after it, so they needn't be stored; it
+    // maps conditions for a borrow in CF instead of a CMC here.
     flags_set_here_ = true;
+    borrow_set_here_ = inverted_carry;
     return;
+  }
+  if (inverted_carry) {
+    as_.Cmc();
   }
   as_.Lahf();                               // AH = SF:ZF:x:AF:x:PF:x:CF
   as_.Setcc(Condition::kOverflow, as_.rax);  // AL = OF
@@ -583,7 +587,23 @@ Condition LiteTranslator::LoadFlagsForCond(Cond cond) {
     as_.Addl(as_.r11, 0x7fffffff);
     as_.Sahf();  // SF, ZF, CF = N, Z, C (from AH); OF untouched
   }
+  bool borrow = flags_in_host_ && host_carry_is_borrow_;
   flags_in_host_ = false;  // CMC below; and the caller's code may change them
+  if (borrow) {
+    // CF = !C: x86's unsigned conditions after a subtraction are Arm's.
+    switch (cond) {
+      case Cond::kCS:
+        return Condition::kNotCarry;
+      case Cond::kCC:
+        return Condition::kCarry;
+      case Cond::kHI:
+        return Condition::kAbove;
+      case Cond::kLS:
+        return Condition::kBelowEqual;
+      default:
+        break;
+    }
+  }
   switch (cond) {
     case Cond::kEQ:
       return Condition::kEqual;
@@ -644,6 +664,12 @@ void LiteTranslator::PcRel(const PcRelArgs& args) {
 
 void LiteTranslator::AddSubImm(const AddSubImmArgs& args) {
   Register src = GetRegForRead(args.rn, as_.rcx);
+  if (args.set_flags && args.sub && args.rd == kRegZR) {  // CMP: no result
+    auto imm = static_cast<int32_t>(args.imm);
+    args.sf ? as_.Cmpq(src, imm) : as_.Cmpl(src, imm);
+    StoreFlags(/*inverted_carry=*/true);
+    return;
+  }
   Register dst = GetRegForWrite(args.rd, as_.rcx);
   if (dst != src) {
     args.sf ? as_.Movq(dst, src) : as_.Movl(dst, src);
@@ -856,6 +882,11 @@ void LiteTranslator::AddSubShifted(const AddSubShiftedArgs& args) {
     }
     ShiftReg(as_.rdx, args.sf, args.shift, args.amount);
   }
+  if (args.set_flags && args.sub && args.rd == kRegZR) {  // CMP: no result
+    args.sf ? as_.Cmpq(src1, src2) : as_.Cmpl(src1, src2);
+    StoreFlags(/*inverted_carry=*/true);
+    return;
+  }
   Register dst = GetRegForWrite(args.rd, as_.rcx);
   if (dst == src2 && dst != src1) {
     as_.Movq(as_.rdx, src2);
@@ -875,6 +906,11 @@ void LiteTranslator::AddSubExtended(const AddSubExtendedArgs& args) {
     as_.Movq(as_.rdx, src2);
   }
   ExtendReg(as_.rdx, args.ext, args.shift);
+  if (args.set_flags && args.sub && args.rd == kRegZR) {  // CMP: no result
+    args.sf ? as_.Cmpq(src1, as_.rdx) : as_.Cmpl(src1, as_.rdx);
+    StoreFlags(/*inverted_carry=*/true);
+    return;
+  }
   Register dst = GetRegForWrite(args.rd, as_.rcx);
   if (dst != src1) {
     args.sf ? as_.Movq(dst, src1) : as_.Movl(dst, src1);

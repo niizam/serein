@@ -598,3 +598,15 @@ code don't invalidate the translation (as with in-region loops).
 `cpu_bench` 0.065 → 0.059 s (native 0.038–0.040 s, about 1.5x); sort 0.021
 → 0.016 s. Test `arm64_m3_flags` (flags live on one path or another, across
 a faulting load, dead at a call) agrees with qemu with and without `nolf`.
+
+Two follow-ups:
+- `CMP` (`SUBS` into XZR, all three forms) is a host `CMP`, with no copy
+  into a scratch register.
+- When the store is skipped after a subtraction, the `CMC` is skipped as
+  well: the reader's conditions are mapped for CF = borrow
+  (`host_carry_is_borrow_`). Arm HS/LO/HI/LS become x86 AE/B/A/BE, so HI/LS
+  need no `CMC` either.
+
+Small on `cpu_bench` (0.058–0.059 s), but two instructions fewer per
+compare.
+

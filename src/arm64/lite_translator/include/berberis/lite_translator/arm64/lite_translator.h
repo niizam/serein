@@ -291,6 +291,10 @@ class LiteTranslator {
   bool fpcr_checked_ = false;  // FPCR
   bool flags_set_here_ = false;  // this instruction left NZCV in the host flags
   bool keep_flags_stored_ = false;  // StoreFlags must store (no lazy flags)
+  // The host flags hold NZCV with CF = !C (a subtraction's borrow), not
+  // flipped since they weren't stored: for this and the next instruction.
+  bool borrow_set_here_ = false;
+  bool host_carry_is_borrow_ = false;
   GuestAddr pc_ = 0;
   uint32_t insn_start_ = 0;
   bool success_ = true;
