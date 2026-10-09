@@ -203,9 +203,17 @@ Interpreter use fell from millions of calls/s to ~0.1 M/s.
 seven GPR slots, bitfield and V-move fast paths, loops that keep their
 registers ([jit.md](jit.md)). FGO start-up: 167 G cycles in the 40 s window
 (216 G at the baseline), 71% translated code, 2.6% runtime, 25% kernel
-(mostly GPU traffic). The `cpu_bench` criterion is met; still open: the
-remaining fallbacks (`frecps`, `tbl`, `mrs`, `fcmgt`, `fcvt`, `scvtf`), lazy
-NZCV, cheaper TBI checks.
+(mostly GPU traffic). The `cpu_bench` criterion is met.
+
+**2026-10-10, later:** the remaining FGO fallbacks have templates (MRS,
+FRECPE/FRECPS, FP compares, FADDP, FCVT, SCVTF, TBL/TBX, FRINT, FSQRT;
+FMAX/FMIN handle signed zeros and quiet NaNs inline). FGO's interpreter calls
+and slow paths dropped from ~0.4 M/s to ~17 k/s. TBI is one `BZHI` with no
+range check (#GP faults are interpreted at the recovery point). Lazy flags
+skip storing NZCV where it's dead. `cpu_bench` 0.058–0.059 s against native
+0.038–0.040 s (~1.5x). FGO start-up: 188 G cycles in the 40 s window (67%
+translated code, 2.4% runtime, 29% kernel). Not comparable with the 167 G
+above: FGO now gets further in the same window.
 
 ## Risks
 
