@@ -13,6 +13,7 @@
 #include "berberis/assembler/x86_64.h"
 #include "berberis/decoder/arm64/decoder.h"
 #include "berberis/guest_state/guest_addr.h"
+#include "berberis/runtime_primitives/arm64/profile.h"
 
 namespace berberis::arm64 {
 
@@ -56,7 +57,7 @@ class LiteTranslator {
   void Brk(const ExceptionArgs&) { Fail(); }
   void Barrier(const BarrierArgs& args);
   void SystemRegister(const SystemRegisterArgs& args);
-  void CacheMaintenance(const CacheOpArgs&) { Fail(); }
+  void CacheMaintenance(const CacheOpArgs& args);
   void LoadLiteral(const LoadLiteralArgs& args);
   void LoadStoreImm(const LoadStoreImmArgs& args);
   void LoadStoreReg(const LoadStoreRegArgs& args);
@@ -102,6 +103,9 @@ class LiteTranslator {
   // exception. For instructions without a template that don't branch.
   template <typename Args>
   void CallInterpreter(const Args& args);
+  // With the profile on (profile.h), counts executions of this point for
+  // the instruction at pc (default: the current one). Clobbers r11.
+  void CountForProfile(ProfileKind kind, GuestAddr pc = 0);
 
   // Guest registers (kRegZR reads as 0, writes are dropped; kRegSP is SP).
   void LoadReg(Register dst, uint8_t reg, bool sf);
@@ -121,6 +125,12 @@ class LiteTranslator {
 
   // Memory: `addr` gets Top Byte Ignore applied; each access is a recovery point.
   void ApplyTbi(Register addr);
+  // rdx = the address in Xn (TBI applied) of an atomic access of `size`
+  // bytes; misaligned addresses run the instruction in the interpreter,
+  // which raises SIGBUS (lite_translator_atomic.cc).
+  void EmitAtomicAddress(uint8_t rn, unsigned size);
+  // rax = rax zero-extended from 1 << size_log2 bytes.
+  void ZeroExtendRax(uint8_t size_log2);
   bool EmitMemAccess(MemOp op, uint8_t size_log2, uint8_t rt, Register addr);
   void RecoveryPoint();
 

@@ -228,3 +228,60 @@ host registers across instructions, region-level FP guards instead of
 per-instruction ones, templates for the remaining FP/SIMD forms (FCVT*,
 SCVTF, FCMP, permutes, widening/narrowing), SVC/cache maintenance inside
 regions.
+
+## M8: making translated code faster
+
+Plan and baseline profile: [roadmap.md](roadmap.md#m8-plan-started-2026-10-09).
+
+### Profiling
+
+- **Where time goes:** `simpleperf record -p <pid> -f 2000 --duration 40 -o
+  /data/local/tmp/x.data` on the AVD, then `simpleperf report --sort dso`
+  (translated code shows as `unknown`, the runtime as
+  `libndk_translation.so`) and `--dsos <lib> --sort symbol`.
+- **Which guest instructions leave translated code**
+  (`runtime_primitives/profile.cc`): with `debug.berberis.profile=<s>`
+  (device) or `BERBERIS_PROFILE=<s>` (host), translated code counts every
+  interpreter call (`call`) and template slow path (`slow`), and the
+  interpret entry counts every instruction it runs (`interp`). Every `<s>`
+  seconds, and at guest `exit_group`, the 25 busiest sites since the last
+  report go to the log with PC and encoding.
+  `tools/profile/decode_profile.py <log> [--by-mnemonic]` sums the reports
+  and disassembles them. Off by default (no code is emitted for it).
+
+**FGO start-up, first profile (2026-10-09):** 2–7 M interpreter calls/s,
+0.3–2.4 M slow paths/s, 0.1–1.3 M interpreted instructions/s. Busiest:
+`ldar` (66 M in 90 s), `dc zva` (33 M, interpreted: memset), LSE atomics
+(`ldset` 28 M, `swpab` 9 M, `ldaddal` 8 M, `ldadd` 4 M), `stlr` 7 M,
+halfword exclusives (~18 M), then SIMD forms (`dup`, `rbit`, `ext`, `xtn`,
+`uxtl`, `fmax`/`fmin`, `fcvtzs`, `smin`/`smax`, `tbl`) and FP slow paths.
+
+### Interpret entry
+
+`berberis_HandleInterpret` used to keep interpreting until a branch led to
+translatable code. After an interpret-only instruction it therefore ran the
+straight-line code behind it too: the memset loop after `DC ZVA` never went
+back to translated code. It now returns to the dispatcher whenever the next
+instruction's entry is not "interpret", so that code gets translated.
+
+### Atomics, acquire/release, DC ZVA (`lite_translator_atomic.cc`)
+
+Same semantics as the interpreter (sequentially consistent host atomics),
+inline:
+
+- `LDAR`/`LDAPR`: a plain load (x86 loads are acquire loads). `STLR`:
+  `XCHG`, a sequentially consistent store, so a later `LDAR` can't pass it.
+- `CAS` (not `CASP`): `LOCK CMPXCHG`, which writes even when the
+  comparison fails, so it faults as `CAS` does.
+- LSE: `SWP` = `XCHG`, `LDADD` = `LOCK XADD`, `LDCLR`/`LDEOR`/`LDSET` and
+  the min/max forms = a load and a `LOCK CMPXCHG` loop.
+- `DC ZVA`: four 16-byte zero stores of the 64-byte block (one page, so
+  the first store faults or none does). `DC CVAU`/`CIVAC`/... emit nothing.
+  `IC IVAU` still ends the region (it can invalidate the region itself).
+- Misaligned addresses (and addresses ≥ 2^47) run the instruction in the
+  interpreter, which raises the alignment `SIGBUS` (or `SIGSEGV`).
+- Still interpreter calls: exclusives (`LDXR`/`STXR` families, which use
+  upstream's reservation), pairs (`CASP`, `LDXP`/`STXP`).
+- Validation: 27/27 host tests; fuzzer classes `ldst_atomic`, `ldst_excl`,
+  `memory` (seeds 1–3, 2×10⁵ iterations) identical to qemu apart from the
+  known code-pool case.

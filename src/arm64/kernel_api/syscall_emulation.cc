@@ -40,6 +40,7 @@
 #include "berberis/kernel_api/syscall_emulation_common.h"
 #include "berberis/kernel_api/open_emulation.h"
 #include "berberis/runtime_primitives/arm64/debug_trace.h"
+#include "berberis/runtime_primitives/arm64/profile.h"
 #include "berberis/kernel_api/arm64/proc_emulation.h"
 
 // asm-generic ABI pieces shared with the riscv64 guest (identical layouts).
@@ -104,10 +105,14 @@ long UnameForGuest(long arg_1) {
 
 constexpr long kGuestNrOpenat = 56;  // asm-generic
 constexpr long kGuestNrUname = 160;
+constexpr long kGuestNrExitGroup = 94;
 
 // Syscalls the generated table passes through but the guest must see
 // differently, then the generated table.
 long DispatchGuestSyscall(long guest_nr, const uint64_t* x) {
+  if (guest_nr == kGuestNrExitGroup) {
+    arm64::ReportProfile();
+  }
   if (guest_nr == kGuestNrUname) {
     return UnameForGuest(static_cast<long>(x[0]));
   }

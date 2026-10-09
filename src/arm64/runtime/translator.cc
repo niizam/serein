@@ -26,6 +26,7 @@
 #include "berberis/guest_state/guest_state_opaque.h"
 #include "berberis/interpreter/arm64/interpreter.h"
 #include "berberis/lite_translator/arm64/lite_translate_region.h"
+#include "berberis/runtime_primitives/arm64/profile.h"
 #include "berberis/runtime_primitives/code_pool.h"
 #include "berberis/runtime_primitives/host_code.h"
 #include "berberis/runtime_primitives/runtime_library.h"
@@ -118,27 +119,29 @@ extern "C" __attribute__((used, __visibility__("hidden"))) void berberis_HandleN
 }
 
 // The interpret entry keeps interpreting while the next instruction would
-// come back here anyway: its translation cache entry is kEntryInterpret
-// (checked after branches and when crossing into another page; an entry also
-// means the page was executable, and mmap/mprotect invalidate entries), no
-// signal is pending, and the run is short enough that the dispatcher still
-// gets control regularly.
+// come back here anyway: its translation cache entry is kEntryInterpret (an
+// entry also means the page was executable, and mmap/mprotect invalidate
+// entries), no signal is pending, and the run is short enough that the
+// dispatcher still gets control regularly. Any other entry, including "not
+// translated yet", goes back to the dispatcher, so translatable code after an
+// interpret-only instruction (e.g. a memset loop after DC ZVA) gets
+// translated instead of interpreted.
 constexpr unsigned kMaxRunLength = 256;
-constexpr GuestAddr kRunPageSize = 4096;
 
 extern "C" __attribute__((used, __visibility__("hidden"))) void berberis_HandleInterpret(
     ThreadState* state) {
   TranslationCache* cache = TranslationCache::GetInstance();
+  const bool profile = arm64::ProfileEnabled();
   for (unsigned i = 0; i < kMaxRunLength; i++) {
+    if (profile) {
+      arm64::CountInterpretedInsn(state->cpu.insn_addr);
+    }
     InsnResult result = InterpretInsn(state);
     if (result == InsnResult::kStop || ArePendingSignalsPresent(*state)) {
       return;
     }
-    GuestAddr pc = state->cpu.insn_addr;
-    if (result == InsnResult::kBranch || (pc & (kRunPageSize - 1)) == 0) {
-      if (cache->GetHostCodePtr(pc)->load() != kEntryInterpret) {
-        return;
-      }
+    if (cache->GetHostCodePtr(state->cpu.insn_addr)->load() != kEntryInterpret) {
+      return;
     }
   }
 }

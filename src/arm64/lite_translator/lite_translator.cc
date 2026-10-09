@@ -7,6 +7,7 @@
 #include "berberis/code_gen_lib/code_gen_lib.h"
 #include "berberis/guest_state/guest_state.h"
 #include "berberis/interpreter/arm64/interpreter.h"  // InterpretInsn
+#include "berberis/runtime_primitives/arm64/profile.h"
 #include "berberis/runtime_primitives/platform.h"
 
 namespace berberis::arm64 {
@@ -63,6 +64,7 @@ void LiteTranslator::CallInterpreter(const Args& args) {
   // The arguments live as long as the translation (never freed: a few bytes
   // per instruction, see docs/jit.md).
   const Args* stored = new Args(args);
+  CountForProfile(ProfileKind::kCall);
   as_.Movq(as_.rdi, static_cast<int64_t>(pc_));
   as_.Movq(State(offsetof(ThreadState, cpu.insn_addr)), as_.rdi);
   as_.Movq(State(offsetof(ThreadState, residence)), kOutsideGeneratedCode);
@@ -77,12 +79,16 @@ void LiteTranslator::CallInterpreter(const Args& args) {
   raised_exits_.push_back(raised);
 }
 
-void LiteTranslator::Ordered(const OrderedArgs& args) {
-  CallInterpreter(args);
-}
+// For lite_translator_atomic.cc (exclusives and pairs).
+template void LiteTranslator::CallInterpreter(const OrderedArgs&);
 
-void LiteTranslator::Atomic(const AtomicArgs& args) {
-  CallInterpreter(args);
+void LiteTranslator::CountForProfile(ProfileKind kind, GuestAddr pc) {
+  if (!ProfileEnabled()) {
+    return;
+  }
+  uint64_t* counter = NewProfileCounter(kind, pc ? pc : pc_);
+  as_.Movq(as_.r11, reinterpret_cast<int64_t>(counter));
+  as_.Addq({.base = as_.r11}, 1);  // racy, as profiles may be
 }
 
 void LiteTranslator::Simd(const SimdArgs& args) {
@@ -723,6 +729,7 @@ void LiteTranslator::RecoveryPoint() {
 void LiteTranslator::EmitRecoveryCode() {
   for (const SimdSlowPath& path : simd_slow_paths_) {
     as_.Bind(path.label);
+    CountForProfile(ProfileKind::kSlowPath, path.pc);
     as_.Movq(as_.rdi, static_cast<int64_t>(path.pc));
     as_.Movq(State(offsetof(ThreadState, cpu.insn_addr)), as_.rdi);
     as_.Movq(State(offsetof(ThreadState, residence)), kOutsideGeneratedCode);

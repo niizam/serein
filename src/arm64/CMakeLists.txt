@@ -30,6 +30,7 @@ add_library(bb_runtime_primitives_arm64 STATIC
   runtime_primitives/checks_arm64.cc
   runtime_primitives/virtual_guest_call_frame_arm64.cc
   runtime_primitives/debug_trace.cc
+  runtime_primitives/profile.cc
   ${BB}/runtime_primitives/memory_region_reservation.cc)
 target_include_directories(bb_runtime_primitives_arm64 PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/runtime_primitives/include)
@@ -146,6 +147,7 @@ endif()
 add_library(bb_lite_translator_arm64 STATIC
   lite_translator/lite_translator.cc
   lite_translator/lite_translator_simd.cc
+  lite_translator/lite_translator_atomic.cc
   lite_translator/lite_translate_region.cc)
 target_include_directories(bb_lite_translator_arm64 PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/lite_translator/include)
