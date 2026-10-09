@@ -30,6 +30,7 @@
 #include "berberis/guest_state/guest_addr.h"
 #include "berberis/guest_state/guest_state.h"
 #include "berberis/kernel_api/sys_mman_emulation.h"
+#include "berberis/runtime_primitives/arm64/hwcap.h"
 #include "berberis/runtime/berberis.h"
 #include "berberis/runtime_primitives/runtime_library.h"
 #include "berberis/runtime_primitives/virtual_guest_call_frame.h"
@@ -42,21 +43,6 @@ namespace {
 
 constexpr size_t kStackAlignment = 16;  // AAPCS64: SP is 16-byte aligned
 
-// AT_HWCAP: the target feature set ("fp asimd aes pmull
-// sha1 sha2 crc32 atomics"), all implemented. Bits from Linux's
-// arch/arm64/include/uapi/asm/hwcap.h. LRCPC and DCPOP are implemented too
-// but not advertised.
-constexpr uint64_t kHwcapFp = 1 << 0;
-constexpr uint64_t kHwcapAsimd = 1 << 1;
-constexpr uint64_t kHwcapAes = 1 << 3;
-constexpr uint64_t kHwcapPmull = 1 << 4;
-constexpr uint64_t kHwcapSha1 = 1 << 5;
-constexpr uint64_t kHwcapSha2 = 1 << 6;
-constexpr uint64_t kHwcapCrc32 = 1 << 7;
-constexpr uint64_t kHwcapAtomics = 1 << 8;
-constexpr uint64_t kGuestHwcap = kHwcapFp | kHwcapAsimd | kHwcapAes | kHwcapPmull | kHwcapSha1 |
-                                 kHwcapSha2 | kHwcapCrc32 | kHwcapAtomics;
-constexpr uint64_t kGuestHwcap2 = 0;
 
 void Usage(const char* argv0) {
   fprintf(stderr, "Usage: %s guest_executable [arg1 [arg2 ...]]\n", argv0);
@@ -97,8 +83,8 @@ GuestAddr InitInitialStack(GuestAddr stack_top,
   }
 
   const uint64_t auxv[] = {
-      AT_HWCAP,  kGuestHwcap,
-      AT_HWCAP2, kGuestHwcap2,
+      AT_HWCAP,  arm64::kGuestHwcap,
+      AT_HWCAP2, arm64::kGuestHwcap2,
       AT_PAGESZ, static_cast<uint64_t>(sysconf(_SC_PAGESIZE)),
       AT_CLKTCK, static_cast<uint64_t>(sysconf(_SC_CLK_TCK)),
       AT_PHDR,   ToGuestAddr(elf.phdr_table()),

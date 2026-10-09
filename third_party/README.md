@@ -12,6 +12,7 @@ shows exactly what we changed relative to upstream.
 | `libcutils/include/cutils/log.h` | https://android.googlesource.com/platform/system/core (`libcutils/include`) | `a3b721a32242006b59cb12bd62c9133632af3a2d` | 2025-03-26 |
 | `libnativehelper/include_jni/` | https://android.googlesource.com/platform/libnativehelper | `aef2939781fc0b57b4477df7160935cdf5697919` | 2024-12-20 |
 | `bionic/libc/{private,platform}/` | https://android.googlesource.com/platform/bionic (headers only) | `731631f300090436d7f5df80d50b6275c8c60a93` | 2025-03-26 |
+| `libprocinfo/include/procinfo/process_map.h` | https://android.googlesource.com/platform/system/libprocinfo (header only) | `e8bf00215cb2175a87c38deb9ae3ff5a441ffd18` | 2025-01-14 |
 | `libbase/` | https://android.googlesource.com/platform/system/libbase | `6d19b5c690fa4220c10e42c2326150bbd4d4b7bb` | 2025-03-26 |
 
 ## Omitted from the snapshots

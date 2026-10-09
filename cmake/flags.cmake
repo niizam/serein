@@ -17,7 +17,9 @@ add_compile_options(-Wno-missing-designated-field-initializers -Wno-vla-cxx-exte
 add_compile_options(-Wno-error=unused-variable)
 
 # Host-only glibc compatibility shims.
-add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include ${CMAKE_SOURCE_DIR}/src/host_compat/include/host_compat_glibc.h>")
+if(NOT ANDROID)
+  add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include ${CMAKE_SOURCE_DIR}/src/host_compat/include/host_compat_glibc.h>")
+endif()
 
 # Guest selection is per module: Soong defaults (berberis_defaults,
 # berberis_arm64_defaults, ...) carry -DNATIVE_BRIDGE_GUEST_ARCH_* themselves.

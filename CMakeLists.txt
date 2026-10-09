@@ -32,6 +32,10 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 enable_testing()
 include(cmake/toolchain.cmake)
 include(cmake/helpers.cmake)
+if(ANDROID)  # NDK toolchain: the device flavour
+  include(cmake/android.cmake)
+  return()
+endif()
 include(cmake/deps.cmake)
 include(cmake/flags.cmake)
 # Upstream Berberis modules, generated from Android.bp by tools/build/regen_cmake.sh.
