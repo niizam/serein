@@ -30,6 +30,7 @@
 #include "berberis/base/macros.h"
 #include "berberis/base/scoped_errno.h"
 #include "berberis/base/tracing.h"
+#include "berberis/guest_os_primitives/arm64/pc_sampler.h"
 #include "berberis/guest_os_primitives/scoped_pending_signals.h"
 #include "berberis/guest_state/guest_addr.h"
 #include "berberis/guest_state/guest_state.h"
@@ -139,6 +140,7 @@ void RunGuestSyscall(ThreadState* state) {
   // upstream does: a blocking syscall returns EINTR only after the handler ran.
   ScopedPendingSignalsDisabler scoped_pending_signals_disabler(state->thread);
   ScopedErrno scoped_errno;
+  arm64::StartGuestPcSamplerIfEnabled();
   uint64_t* x = state->cpu.x;
   long guest_nr = static_cast<long>(x[8]);
   if (kInstrumentSyscalls) {
