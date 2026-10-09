@@ -9,14 +9,24 @@
 #include "berberis/runtime/translator.h"
 
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 
+#if defined(__BIONIC__)
+#include <sys/system_properties.h>
+#endif
+
+#include "berberis/assembler/machine_code.h"
 #include "berberis/base/checks.h"
+#include "berberis/base/config.h"
 #include "berberis/base/logging.h"
 #include "berberis/guest_os_primitives/guest_map_shadow.h"
 #include "berberis/guest_state/guest_addr.h"
 #include "berberis/guest_state/guest_state.h"
 #include "berberis/guest_state/guest_state_opaque.h"
 #include "berberis/interpreter/arm64/interpreter.h"
+#include "berberis/lite_translator/arm64/lite_translate_region.h"
+#include "berberis/runtime_primitives/code_pool.h"
 #include "berberis/runtime_primitives/host_code.h"
 #include "berberis/runtime_primitives/runtime_library.h"
 #include "berberis/runtime_primitives/translation_cache.h"
@@ -38,6 +48,23 @@ alignas(4) const uint32_t g_native_bridge_call_guest[] = {
     0xd503201f,  // nop
 };
 
+// BERBERIS_TRANSLATION_MODE / debug.berberis.translation_mode (docs/jit.md):
+// "interpret-only" or "lite" (lite translator, interpreter fallback).
+bool LiteTranslationEnabled() {
+  static const bool enabled = [] {
+    const char* mode = getenv("BERBERIS_TRANSLATION_MODE");
+#if defined(__BIONIC__)
+    char prop[PROP_VALUE_MAX] = {};
+    if (__system_property_get("debug.berberis.translation_mode", prop) > 0) {
+      mode = prop;
+      return strcmp(mode, "lite") == 0;
+    }
+#endif
+    return mode != nullptr && strcmp(mode, "lite") == 0;
+  }();
+  return enabled;
+}
+
 void TranslateRegion(GuestAddr pc) {
   TranslationCache* cache = TranslationCache::GetInstance();
 
@@ -47,10 +74,28 @@ void TranslateRegion(GuestAddr pc) {
     return;
   }
 
-  if (!GuestMapShadow::GetInstance()->IsExecutable(pc, kInsnSize)) {
+  GuestMapShadow* map_shadow = GuestMapShadow::GetInstance();
+  if (!map_shadow->IsExecutable(pc, kInsnSize)) {
     cache->SetTranslatedAndUnlock(
         pc, entry, kInsnSize, GuestCodeEntry::Kind::kSpecialHandler, {kEntryNoExec, 0});
     return;
+  }
+
+  // A misaligned PC faults in the interpreter.
+  if (LiteTranslationEnabled() && (pc & (kInsnSize - 1)) == 0) {
+    auto [is_exec, exec_size] = map_shadow->GetExecutableRegionSize(pc, config::kGuestPageSize);
+    CHECK(is_exec);
+    MachineCode machine_code;
+    auto [success, stop_pc] = arm64::TryLiteTranslateRegion(pc, pc + exec_size, &machine_code);
+    if (success) {
+      HostCodeAddr host_code = GetDefaultCodePoolInstance()->Add(&machine_code);
+      cache->SetTranslatedAndUnlock(pc,
+                                    entry,
+                                    stop_pc - pc,
+                                    GuestCodeEntry::Kind::kLiteTranslated,
+                                    {host_code, machine_code.install_size()});
+      return;
+    }
   }
 
   cache->SetTranslatedAndUnlock(

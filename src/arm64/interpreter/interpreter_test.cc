@@ -722,9 +722,11 @@ TEST_F(Arm64InterpreterTest, CacheMaintenance) {
   for (int i = 0; i < 192; i++) {
     EXPECT_EQ(block[i], (i >= 64 && i < 128) ? 0 : 0xaa) << i;
   }
-  X(8) = X(12) = ToGuestAddr(block);
-  Run({0xd50b7b28, 0xd50b752c});  // dc cvau, x8; ic ivau, x12: no effect
+  X(8) = ToGuestAddr(block);
+  Run({0xd50b7b28});  // dc cvau, x8: no effect on memory
   EXPECT_EQ(block[0], 0xaa);
+  // IC IVAU invalidates translations, which needs the runtime's translation
+  // cache; tests/m3/mmap.c covers it (rewritten RWX code, lite mode).
 }
 
 TEST_F(Arm64InterpreterTest, Syscall) {

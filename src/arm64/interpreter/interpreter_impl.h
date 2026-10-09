@@ -21,6 +21,7 @@
 #include <cstring>
 #include <type_traits>
 
+#include "berberis/runtime_primitives/runtime_library.h"  // InvalidateGuestRange
 #include "berberis/decoder/arm64/decoder.h"
 #include "berberis/guest_state/guest_addr.h"
 #include "berberis/guest_state/guest_state.h"
@@ -425,10 +426,15 @@ class Interpreter {
       case CacheOp::kDcCleanInvalidate:
         // Coherent host memory: nothing to do.
         break;
-      case CacheOp::kIcInvalidate:
-        // The interpreter always re-reads code. The JIT (M6) must invalidate
-        // translations here.
+      case CacheOp::kIcInvalidate: {
+        // Code was written (JITs, self-modifying code): drop translations of
+        // the instruction cache line (CTR_EL0.IminLine). The lite translator
+        // leaves IC IVAU to the interpreter so this always runs.
+        constexpr uint64_t kIcacheLineSize = 4u << (kCtrEl0 & 0xf);
+        uint64_t line = (GetReg(true, args.rt) << 8 >> 8) & ~(kIcacheLineSize - 1);
+        InvalidateGuestRange(line, line + kIcacheLineSize);
         break;
+      }
     }
   }
 

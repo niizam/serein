@@ -137,7 +137,17 @@ target_link_libraries(bb_arm64_interpreter_tests PRIVATE bb_interpreter_arm64 bb
 add_test(NAME arm64_interpreter COMMAND bb_arm64_interpreter_tests)
 endif()
 
-# ---- runtime: dispatcher, guest calls, interpret-only translator ----
+# ---- lite translator: ARM64 -> x86-64 JIT tier 1 (docs/jit.md) ----
+add_library(bb_lite_translator_arm64 STATIC
+  lite_translator/lite_translator.cc
+  lite_translator/lite_translate_region.cc)
+target_include_directories(bb_lite_translator_arm64 PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/lite_translator/include)
+target_link_libraries(bb_lite_translator_arm64 PUBLIC
+  bb_decoder_arm64 bb_interpreter_arm64 bb_code_gen_lib_arm64 bp_libberberis_assembler
+  bp_libberberis_assembler_headers bp_libberberis_guest_state_arm64 bp_libberberis_base)
+
+# ---- runtime: dispatcher, guest calls, translator front end ----
 # Ours: RunGuestCall, translator front end, InitGuestArch, intrinsics state.
 # Upstream: the guest-agnostic libberberis_runtime (ExecuteGuest, InitBerberis)
 # and the x86-64 host entries, which embed ThreadState offsets and so are
@@ -150,7 +160,7 @@ add_library(bb_runtime_arm64 STATIC
   ${BB}/runtime/runtime_library_x86_64.cc)
 target_link_libraries(bb_runtime_arm64 PUBLIC
   bp_libberberis_runtime bp_libberberis_runtime_headers bb_interpreter_arm64
-  bb_guest_os_primitives_arm64 bb_kernel_api_arm64 bb_runtime_primitives_arm64
+  bb_lite_translator_arm64 bb_guest_os_primitives_arm64 bb_kernel_api_arm64 bb_runtime_primitives_arm64
   bb_code_gen_lib_arm64 bp_libberberis_guest_abi_arm64
   bp_libberberis_calling_conventions_headers bp_libberberis_instrument_headers
   bp_libberberis_instrument bp_libberberis_assembler bp_libberberis_guest_state_arm64

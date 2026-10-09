@@ -1,0 +1,942 @@
+#include "berberis/lite_translator/arm64/lite_translator.h"
+
+#include <cstddef>
+#include <cstdint>
+
+#include "berberis/base/checks.h"
+#include "berberis/code_gen_lib/code_gen_lib.h"
+#include "berberis/guest_state/guest_state.h"
+#include "berberis/interpreter/arm64/interpreter.h"  // InterpretInsn
+#include "berberis/runtime_primitives/platform.h"
+
+namespace berberis::arm64 {
+
+namespace {
+
+using Assembler = LiteTranslator::Assembler;
+using Condition = LiteTranslator::Condition;
+using Operand = LiteTranslator::Operand;
+
+constexpr int32_t RegOffset(uint8_t reg) {
+  return static_cast<int32_t>(offsetof(ThreadState, cpu.x) + reg * sizeof(uint64_t));
+}
+constexpr int32_t kSpOffset = offsetof(ThreadState, cpu.sp);
+constexpr int32_t kFlagsOffset = offsetof(ThreadState, cpu.flags);
+constexpr int32_t kTlsOffset = offsetof(ThreadState, tls);
+constexpr int32_t VRegOffset(uint8_t reg) {
+  return static_cast<int32_t>(offsetof(ThreadState, cpu.v) + reg * 16);
+}
+
+Operand State(int32_t offset) {
+  return {.base = Assembler::rbp, .disp = offset};
+}
+
+Condition Invert(Condition cond) {
+  return static_cast<Condition>(static_cast<int>(cond) ^ 1);
+}
+
+constexpr uint16_t FlagsFromNzcv(uint8_t nzcv) {
+  return static_cast<uint16_t>(((nzcv & 8) ? CPUState::kFlagNegative : 0) |
+                               ((nzcv & 4) ? CPUState::kFlagZero : 0) |
+                               ((nzcv & 2) ? CPUState::kFlagCarry : 0) |
+                               ((nzcv & 1) ? CPUState::kFlagOverflow : 0));
+}
+
+constexpr uint16_t kFlagsMask = FlagsFromNzcv(0xf);
+
+}  // namespace
+
+void LiteTranslator::StartInsn(GuestAddr pc) {
+  pc_ = pc;
+  success_ = true;
+  insn_start_ = as_.pc();
+}
+
+void LiteTranslator::Fail() {
+  // Templates decide before emitting anything, so the region can end here.
+  CHECK_EQ(as_.pc(), insn_start_);
+  success_ = false;
+}
+
+void LiteTranslator::ExitRegion(GuestAddr pc) {
+  ExitRegionTo(pc);
+}
+
+void LiteTranslator::ExitRegionTo(GuestAddr target) {
+  if (target >> 48) {
+    // Outside the translation cache's range: let the dispatcher deal with it.
+    as_.Movq(as_.rax, static_cast<int64_t>(target));
+    EmitExitGeneratedCode(&as_, as_.rax);
+    return;
+  }
+  EmitDirectDispatch(&as_, target, /*check_pending_signals=*/true);
+}
+
+// ---- Registers ----
+
+void LiteTranslator::LoadReg(Register dst, uint8_t reg, bool sf) {
+  if (reg == kRegZR) {
+    as_.Xorl(dst, dst);
+    return;
+  }
+  int32_t offset = reg == kRegSP ? kSpOffset : RegOffset(reg);
+  if (sf) {
+    as_.Movq(dst, State(offset));
+  } else {
+    as_.Movl(dst, State(offset));
+  }
+}
+
+void LiteTranslator::StoreReg(uint8_t reg, Register src, bool sf) {
+  if (reg == kRegZR) {
+    return;
+  }
+  if (!sf) {
+    as_.Movl(src, src);  // 32-bit writes zero the upper half
+  }
+  as_.Movq(State(reg == kRegSP ? kSpOffset : RegOffset(reg)), src);
+}
+
+void LiteTranslator::ShiftReg(Register reg, bool sf, Shift shift, uint8_t amount) {
+  if (amount == 0) {
+    return;
+  }
+  auto imm = static_cast<int8_t>(amount);
+  switch (shift) {
+    case Shift::kLSL:
+      sf ? as_.Shlq(reg, imm) : as_.Shll(reg, imm);
+      break;
+    case Shift::kLSR:
+      sf ? as_.Shrq(reg, imm) : as_.Shrl(reg, imm);
+      break;
+    case Shift::kASR:
+      sf ? as_.Sarq(reg, imm) : as_.Sarl(reg, imm);
+      break;
+    case Shift::kROR:
+      sf ? as_.Rorq(reg, imm) : as_.Rorl(reg, imm);
+      break;
+  }
+}
+
+void LiteTranslator::ExtendReg(Register reg, Extend ext, uint8_t shift) {
+  switch (ext) {
+    case Extend::kUXTB:
+      as_.Movzxbl(reg, reg);
+      break;
+    case Extend::kUXTH:
+      as_.Movzxwl(reg, reg);
+      break;
+    case Extend::kUXTW:
+      as_.Movl(reg, reg);
+      break;
+    case Extend::kSXTB:
+      as_.Movsxbq(reg, reg);
+      break;
+    case Extend::kSXTH:
+      as_.Movsxwq(reg, reg);
+      break;
+    case Extend::kSXTW:
+      as_.Movsxlq(reg, reg);
+      break;
+    case Extend::kUXTX:
+    case Extend::kSXTX:
+      break;
+  }
+  if (shift) {
+    as_.Shlq(reg, static_cast<int8_t>(shift));
+  }
+}
+
+// ---- Flags ----
+
+void LiteTranslator::StoreFlags(bool inverted_carry) {
+  if (inverted_carry) {
+    as_.Cmc();
+  }
+  as_.Lahf();                               // AH = SF:ZF:x:AF:x:PF:x:CF
+  as_.Setcc(Condition::kOverflow, as_.rax);  // AL = OF
+  as_.Andl(as_.rax, kFlagsMask);
+  as_.Movw(State(kFlagsOffset), as_.rax);
+}
+
+void LiteTranslator::StoreNzcvConstant(uint8_t nzcv) {
+  as_.Movw(State(kFlagsOffset), static_cast<int16_t>(FlagsFromNzcv(nzcv)));
+}
+
+Condition LiteTranslator::LoadFlagsForCond(Cond cond) {
+  as_.Movzxwl(as_.rax, State(kFlagsOffset));
+  // OF = V: 0x7fffffff + 1 overflows, + 0 doesn't.
+  as_.Movl(as_.r11, as_.rax);
+  as_.Andl(as_.r11, 1);
+  as_.Addl(as_.r11, 0x7fffffff);
+  as_.Sahf();  // SF, ZF, CF = N, Z, C (from AH); OF untouched
+  switch (cond) {
+    case Cond::kEQ:
+      return Condition::kEqual;
+    case Cond::kNE:
+      return Condition::kNotEqual;
+    case Cond::kCS:
+      return Condition::kCarry;
+    case Cond::kCC:
+      return Condition::kNotCarry;
+    case Cond::kMI:
+      return Condition::kSign;
+    case Cond::kPL:
+      return Condition::kNotSign;
+    case Cond::kVS:
+      return Condition::kOverflow;
+    case Cond::kVC:
+      return Condition::kNoOverflow;
+    case Cond::kHI:  // C && !Z: x86 "above" with CF inverted
+      as_.Cmc();
+      return Condition::kAbove;
+    case Cond::kLS:
+      as_.Cmc();
+      return Condition::kBelowEqual;
+    case Cond::kGE:
+      return Condition::kGreaterEqual;
+    case Cond::kLT:
+      return Condition::kLess;
+    case Cond::kGT:
+      return Condition::kGreater;
+    case Cond::kLE:
+      return Condition::kLessEqual;
+    case Cond::kAL:
+    case Cond::kNV:
+      break;
+  }
+  LOG_ALWAYS_FATAL("AL/NV have no flags test");
+}
+
+void LiteTranslator::EmitAddSub(bool sf, bool sub, bool set_flags, Register dst, Register src) {
+  if (sub) {
+    sf ? as_.Subq(dst, src) : as_.Subl(dst, src);
+  } else {
+    sf ? as_.Addq(dst, src) : as_.Addl(dst, src);
+  }
+  if (set_flags) {
+    StoreFlags(/*inverted_carry=*/sub);
+  }
+}
+
+// ---- Data processing ----
+
+void LiteTranslator::PcRel(const PcRelArgs& args) {
+  uint64_t base = args.page ? (pc_ & ~uint64_t{0xfff}) : pc_;
+  as_.Movq(as_.rcx, static_cast<int64_t>(base + args.offset));
+  StoreReg(args.rd, as_.rcx, true);
+}
+
+void LiteTranslator::AddSubImm(const AddSubImmArgs& args) {
+  LoadReg(as_.rcx, args.rn, args.sf);
+  auto imm = static_cast<int32_t>(args.imm);  // at most 0xfff000
+  if (args.sub) {
+    args.sf ? as_.Subq(as_.rcx, imm) : as_.Subl(as_.rcx, imm);
+  } else {
+    args.sf ? as_.Addq(as_.rcx, imm) : as_.Addl(as_.rcx, imm);
+  }
+  if (args.set_flags) {
+    StoreFlags(args.sub);
+  }
+  StoreReg(args.rd, as_.rcx, args.sf);
+}
+
+void LiteTranslator::LogicalImm(const LogicalImmArgs& args) {
+  LoadReg(as_.rcx, args.rn, args.sf);
+  as_.Movq(as_.rdx, static_cast<int64_t>(args.imm));
+  switch (args.op) {
+    case LogicalOp::kAnd:
+    case LogicalOp::kAnds:
+      as_.Andq(as_.rcx, as_.rdx);
+      break;
+    case LogicalOp::kOrr:
+      as_.Orq(as_.rcx, as_.rdx);
+      break;
+    case LogicalOp::kEor:
+      as_.Xorq(as_.rcx, as_.rdx);
+      break;
+  }
+  if (args.op == LogicalOp::kAnds) {
+    if (!args.sf) {
+      as_.Testl(as_.rcx, as_.rcx);  // N from bit 31
+    }
+    StoreFlags(false);  // AND/TEST clear CF and OF: C = V = 0
+  }
+  StoreReg(args.rd, as_.rcx, args.sf);
+}
+
+void LiteTranslator::LogicalShifted(const LogicalShiftedArgs& args) {
+  LoadReg(as_.rcx, args.rn, args.sf);
+  LoadReg(as_.rdx, args.rm, args.sf);
+  ShiftReg(as_.rdx, args.sf, args.shift, args.amount);
+  if (args.invert) {
+    args.sf ? as_.Notq(as_.rdx) : as_.Notl(as_.rdx);
+  }
+  switch (args.op) {
+    case LogicalOp::kAnd:
+    case LogicalOp::kAnds:
+      args.sf ? as_.Andq(as_.rcx, as_.rdx) : as_.Andl(as_.rcx, as_.rdx);
+      break;
+    case LogicalOp::kOrr:
+      args.sf ? as_.Orq(as_.rcx, as_.rdx) : as_.Orl(as_.rcx, as_.rdx);
+      break;
+    case LogicalOp::kEor:
+      args.sf ? as_.Xorq(as_.rcx, as_.rdx) : as_.Xorl(as_.rcx, as_.rdx);
+      break;
+  }
+  if (args.op == LogicalOp::kAnds) {
+    StoreFlags(false);
+  }
+  StoreReg(args.rd, as_.rcx, args.sf);
+}
+
+void LiteTranslator::MoveWide(const MoveWideArgs& args) {
+  uint64_t imm = uint64_t{args.imm16} << args.shift;
+  switch (args.op) {
+    case MoveWideOp::kMovN:
+      as_.Movq(as_.rcx, static_cast<int64_t>(~imm));
+      break;
+    case MoveWideOp::kMovZ:
+      as_.Movq(as_.rcx, static_cast<int64_t>(imm));
+      break;
+    case MoveWideOp::kMovK:
+      LoadReg(as_.rcx, args.rd, true);
+      as_.Movq(as_.rdx, static_cast<int64_t>(~(uint64_t{0xffff} << args.shift)));
+      as_.Andq(as_.rcx, as_.rdx);
+      as_.Movq(as_.rdx, static_cast<int64_t>(imm));
+      as_.Orq(as_.rcx, as_.rdx);
+      break;
+  }
+  StoreReg(args.rd, as_.rcx, args.sf);
+}
+
+void LiteTranslator::Bitfield(const BitfieldArgs& args) {
+  // bot = (dst & ~wmask) | (ROR(src, immr) & wmask)
+  // result = (top & ~tmask) | (bot & tmask)
+  LoadReg(as_.rcx, args.rn, args.sf);
+  if (args.immr) {
+    auto immr = static_cast<int8_t>(args.immr);
+    args.sf ? as_.Rorq(as_.rcx, immr) : as_.Rorl(as_.rcx, immr);
+  }
+  as_.Movq(as_.r8, static_cast<int64_t>(args.wmask));
+  as_.Andq(as_.rcx, as_.r8);
+  bool has_top = true;
+  switch (args.op) {
+    case BitfieldOp::kBfm:
+      LoadReg(as_.rdx, args.rd, args.sf);  // top = dst
+      as_.Movq(as_.rax, as_.rdx);
+      as_.Movq(as_.r8, static_cast<int64_t>(~args.wmask));
+      as_.Andq(as_.rax, as_.r8);
+      as_.Orq(as_.rcx, as_.rax);
+      break;
+    case BitfieldOp::kSbfm:
+      LoadReg(as_.rdx, args.rn, args.sf);  // top = Replicate(src<imms>)
+      as_.Shlq(as_.rdx, static_cast<int8_t>(63 - args.imms));
+      as_.Sarq(as_.rdx, int8_t{63});
+      break;
+    case BitfieldOp::kUbfm:
+      has_top = false;
+      break;
+  }
+  as_.Movq(as_.r8, static_cast<int64_t>(args.tmask));
+  as_.Andq(as_.rcx, as_.r8);
+  if (has_top) {
+    as_.Movq(as_.r8, static_cast<int64_t>(~args.tmask));
+    as_.Andq(as_.rdx, as_.r8);
+    as_.Orq(as_.rcx, as_.rdx);
+  }
+  StoreReg(args.rd, as_.rcx, args.sf);
+}
+
+void LiteTranslator::Extract(const ExtractArgs& args) {
+  LoadReg(as_.rcx, args.rm, args.sf);  // low part
+  if (args.lsb) {
+    LoadReg(as_.rdx, args.rn, args.sf);  // high part
+    auto lsb = static_cast<int8_t>(args.lsb);
+    args.sf ? as_.Shrdq(as_.rcx, as_.rdx, lsb) : as_.Shrdl(as_.rcx, as_.rdx, lsb);
+  }
+  StoreReg(args.rd, as_.rcx, args.sf);
+}
+
+void LiteTranslator::AddSubShifted(const AddSubShiftedArgs& args) {
+  LoadReg(as_.rcx, args.rn, args.sf);
+  LoadReg(as_.rdx, args.rm, args.sf);
+  ShiftReg(as_.rdx, args.sf, args.shift, args.amount);
+  EmitAddSub(args.sf, args.sub, args.set_flags, as_.rcx, as_.rdx);
+  StoreReg(args.rd, as_.rcx, args.sf);
+}
+
+void LiteTranslator::AddSubExtended(const AddSubExtendedArgs& args) {
+  LoadReg(as_.rcx, args.rn, args.sf);
+  LoadReg(as_.rdx, args.rm, true);
+  ExtendReg(as_.rdx, args.ext, args.shift);
+  EmitAddSub(args.sf, args.sub, args.set_flags, as_.rcx, as_.rdx);
+  StoreReg(args.rd, as_.rcx, args.sf);
+}
+
+void LiteTranslator::AddSubCarry(const AddSubCarryArgs& args) {
+  LoadReg(as_.rcx, args.rn, args.sf);
+  LoadReg(as_.rdx, args.rm, args.sf);
+  as_.Movzxwl(as_.rax, State(kFlagsOffset));
+  as_.Btl(as_.rax, int8_t{8});  // CF = Arm C
+  if (args.sub) {
+    // SBC = x + NOT(y) + C = x - y - NOT(C): x86 SBB with CF = NOT(C).
+    as_.Cmc();
+    args.sf ? as_.Sbbq(as_.rcx, as_.rdx) : as_.Sbbl(as_.rcx, as_.rdx);
+  } else {
+    args.sf ? as_.Adcq(as_.rcx, as_.rdx) : as_.Adcl(as_.rcx, as_.rdx);
+  }
+  if (args.set_flags) {
+    StoreFlags(args.sub);
+  }
+  StoreReg(args.rd, as_.rcx, args.sf);
+}
+
+void LiteTranslator::CondCompare(const CondCompareArgs& args) {
+  Assembler::Label* fail = nullptr;
+  Assembler::Label* done = nullptr;
+  if (args.cond != Cond::kAL && args.cond != Cond::kNV) {
+    fail = as_.MakeLabel();
+    done = as_.MakeLabel();
+    Condition cond = LoadFlagsForCond(args.cond);
+    as_.Jcc(Invert(cond), *fail);
+  }
+  LoadReg(as_.rcx, args.rn, args.sf);
+  if (args.imm_form) {
+    as_.Movl(as_.rdx, args.rm_or_imm);
+  } else {
+    LoadReg(as_.rdx, args.rm_or_imm, args.sf);
+  }
+  EmitAddSub(args.sf, args.sub, /*set_flags=*/true, as_.rcx, as_.rdx);
+  if (fail) {
+    as_.Jmp(*done);
+    as_.Bind(fail);
+    StoreNzcvConstant(args.nzcv);
+    as_.Bind(done);
+  }
+}
+
+void LiteTranslator::CondSelect(const CondSelectArgs& args) {
+  LoadReg(as_.rcx, args.rn, args.sf);
+  if (args.cond == Cond::kAL || args.cond == Cond::kNV) {
+    StoreReg(args.rd, as_.rcx, args.sf);
+    return;
+  }
+  LoadReg(as_.rdx, args.rm, args.sf);
+  switch (args.op) {
+    case CondSelectOp::kCsel:
+      break;
+    case CondSelectOp::kCsinc:
+      as_.Addq(as_.rdx, 1);
+      break;
+    case CondSelectOp::kCsinv:
+      as_.Notq(as_.rdx);
+      break;
+    case CondSelectOp::kCsneg:
+      as_.Negq(as_.rdx);
+      break;
+  }
+  Condition cond = LoadFlagsForCond(args.cond);
+  as_.Cmovq(Invert(cond), as_.rcx, as_.rdx);
+  StoreReg(args.rd, as_.rcx, args.sf);  // truncates for 32-bit
+}
+
+void LiteTranslator::DataProc3(const DataProc3Args& args) {
+  switch (args.op) {
+    case DataProc3Op::kMadd:
+    case DataProc3Op::kMsub:
+      LoadReg(as_.rcx, args.rn, true);
+      LoadReg(as_.rdx, args.rm, true);
+      as_.Imulq(as_.rcx, as_.rdx);
+      LoadReg(as_.r8, args.ra, true);
+      args.op == DataProc3Op::kMadd ? as_.Addq(as_.r8, as_.rcx) : as_.Subq(as_.r8, as_.rcx);
+      StoreReg(args.rd, as_.r8, args.sf);
+      return;
+    case DataProc3Op::kSmaddl:
+    case DataProc3Op::kSmsubl:
+    case DataProc3Op::kUmaddl:
+    case DataProc3Op::kUmsubl: {
+      bool is_signed = args.op == DataProc3Op::kSmaddl || args.op == DataProc3Op::kSmsubl;
+      LoadReg(as_.rcx, args.rn, false);
+      LoadReg(as_.rdx, args.rm, false);
+      if (is_signed) {
+        as_.Movsxlq(as_.rcx, as_.rcx);
+        as_.Movsxlq(as_.rdx, as_.rdx);
+      }
+      as_.Imulq(as_.rcx, as_.rdx);
+      LoadReg(as_.r8, args.ra, true);
+      bool add = args.op == DataProc3Op::kSmaddl || args.op == DataProc3Op::kUmaddl;
+      add ? as_.Addq(as_.r8, as_.rcx) : as_.Subq(as_.r8, as_.rcx);
+      StoreReg(args.rd, as_.r8, true);
+      return;
+    }
+    case DataProc3Op::kSmulh:
+    case DataProc3Op::kUmulh:
+      LoadReg(as_.rax, args.rn, true);
+      LoadReg(as_.rcx, args.rm, true);
+      args.op == DataProc3Op::kSmulh ? as_.Imulq(as_.rcx) : as_.Mulq(as_.rcx);  // rdx:rax
+      StoreReg(args.rd, as_.rdx, true);
+      return;
+  }
+}
+
+void LiteTranslator::DataProc2(const DataProc2Args& args) {
+  switch (args.op) {
+    case DataProc2Op::kCrc32:
+    case DataProc2Op::kCrc32c:
+      return Fail();
+    case DataProc2Op::kLslv:
+    case DataProc2Op::kLsrv:
+    case DataProc2Op::kAsrv:
+    case DataProc2Op::kRorv:
+      // x86 masks the count to the operand size, as Arm does (amount MOD datasize).
+      LoadReg(as_.rdx, args.rn, args.sf);
+      LoadReg(as_.rcx, args.rm, true);
+      if (args.sf) {
+        args.op == DataProc2Op::kLslv   ? as_.ShlqByCl(as_.rdx)
+        : args.op == DataProc2Op::kLsrv ? as_.ShrqByCl(as_.rdx)
+        : args.op == DataProc2Op::kAsrv ? as_.SarqByCl(as_.rdx)
+                                        : as_.RorqByCl(as_.rdx);
+      } else {
+        args.op == DataProc2Op::kLslv   ? as_.ShllByCl(as_.rdx)
+        : args.op == DataProc2Op::kLsrv ? as_.ShrlByCl(as_.rdx)
+        : args.op == DataProc2Op::kAsrv ? as_.SarlByCl(as_.rdx)
+                                        : as_.RorlByCl(as_.rdx);
+      }
+      StoreReg(args.rd, as_.rdx, args.sf);
+      return;
+    case DataProc2Op::kUdiv:
+    case DataProc2Op::kSdiv: {
+      // Division by zero gives 0; SDIV INT_MIN / -1 wraps (x86 would trap on both).
+      Assembler::Label* zero = as_.MakeLabel();
+      Assembler::Label* done = as_.MakeLabel();
+      LoadReg(as_.rax, args.rn, args.sf);
+      LoadReg(as_.r8, args.rm, args.sf);
+      args.sf ? as_.Testq(as_.r8, as_.r8) : as_.Testl(as_.r8, as_.r8);
+      as_.Jcc(Condition::kZero, *zero);
+      if (args.op == DataProc2Op::kSdiv) {
+        Assembler::Label* divide = as_.MakeLabel();
+        args.sf ? as_.Cmpq(as_.r8, -1) : as_.Cmpl(as_.r8, -1);
+        as_.Jcc(Condition::kNotEqual, *divide);
+        args.sf ? as_.Negq(as_.rax) : as_.Negl(as_.rax);
+        as_.Jmp(*done);
+        as_.Bind(divide);
+        if (args.sf) {
+          as_.Cqo();
+          as_.Idivq(as_.r8);
+        } else {
+          as_.Cdq();
+          as_.Idivl(as_.r8);
+        }
+      } else {
+        as_.Xorl(as_.rdx, as_.rdx);
+        args.sf ? as_.Divq(as_.r8) : as_.Divl(as_.r8);
+      }
+      as_.Jmp(*done);
+      as_.Bind(zero);
+      as_.Xorl(as_.rax, as_.rax);
+      as_.Bind(done);
+      StoreReg(args.rd, as_.rax, args.sf);
+      return;
+    }
+  }
+}
+
+void LiteTranslator::DataProc1(const DataProc1Args& args) {
+  switch (args.op) {
+    case DataProc1Op::kRev:
+      LoadReg(as_.rcx, args.rn, args.sf);
+      args.sf ? as_.Bswapq(as_.rcx) : as_.Bswapl(as_.rcx);
+      StoreReg(args.rd, as_.rcx, args.sf);
+      return;
+    case DataProc1Op::kClz: {
+      // BSR: index of the highest set bit, ZF if the source is zero.
+      LoadReg(as_.rcx, args.rn, args.sf);
+      as_.Bsrq(as_.rdx, as_.rcx);
+      as_.Movq(as_.rax, -1);
+      as_.Cmovq(Condition::kZero, as_.rdx, as_.rax);
+      as_.Movl(as_.rcx, args.sf ? 63 : 31);
+      as_.Subq(as_.rcx, as_.rdx);
+      StoreReg(args.rd, as_.rcx, args.sf);
+      return;
+    }
+    case DataProc1Op::kRbit:
+    case DataProc1Op::kRev16:
+    case DataProc1Op::kRev32:
+    case DataProc1Op::kCls:
+      return Fail();
+  }
+}
+
+// ---- Branches ----
+
+void LiteTranslator::CondBranch(const CondBranchArgs& args) {
+  region_end_ = true;
+  if (args.cond == Cond::kAL || args.cond == Cond::kNV) {
+    return ExitRegionTo(pc_ + args.offset);
+  }
+  Assembler::Label* taken = as_.MakeLabel();
+  as_.Jcc(LoadFlagsForCond(args.cond), *taken);
+  ExitRegionTo(pc_ + 4);
+  as_.Bind(taken);
+  ExitRegionTo(pc_ + args.offset);
+}
+
+void LiteTranslator::BranchImm(const BranchImmArgs& args) {
+  region_end_ = true;
+  if (args.link) {
+    as_.Movq(as_.rcx, static_cast<int64_t>(pc_ + 4));
+    StoreReg(30, as_.rcx, true);
+  }
+  ExitRegionTo(pc_ + args.offset);
+}
+
+void LiteTranslator::BranchReg(const BranchRegArgs& args) {
+  region_end_ = true;
+  LoadReg(as_.rdx, args.rn, true);  // read before BLR writes X30
+  if (args.op == BranchRegOp::kBlr) {
+    as_.Movq(as_.rcx, static_cast<int64_t>(pc_ + 4));
+    StoreReg(30, as_.rcx, true);
+  }
+  // The translation cache covers 48-bit addresses; leave anything else to
+  // the dispatcher (which faults it as the interpreter does).
+  Assembler::Label* outside = as_.MakeLabel();
+  as_.Movq(as_.r11, as_.rdx);
+  as_.Shrq(as_.r11, int8_t{48});
+  as_.Jcc(Condition::kNotZero, *outside);
+  EmitIndirectDispatch(&as_, as_.rdx);
+  as_.Bind(outside);
+  EmitExitGeneratedCode(&as_, as_.rdx);
+}
+
+void LiteTranslator::CompareBranch(const CompareBranchArgs& args) {
+  region_end_ = true;
+  LoadReg(as_.rcx, args.rt, args.sf);
+  as_.Testq(as_.rcx, as_.rcx);
+  Assembler::Label* taken = as_.MakeLabel();
+  as_.Jcc(args.nonzero ? Condition::kNotZero : Condition::kZero, *taken);
+  ExitRegionTo(pc_ + 4);
+  as_.Bind(taken);
+  ExitRegionTo(pc_ + args.offset);
+}
+
+void LiteTranslator::TestBranch(const TestBranchArgs& args) {
+  region_end_ = true;
+  LoadReg(as_.rcx, args.rt, true);
+  as_.Btq(as_.rcx, static_cast<int8_t>(args.bit));
+  Assembler::Label* taken = as_.MakeLabel();
+  as_.Jcc(args.nonzero ? Condition::kCarry : Condition::kNotCarry, *taken);
+  ExitRegionTo(pc_ + 4);
+  as_.Bind(taken);
+  ExitRegionTo(pc_ + args.offset);
+}
+
+// ---- System ----
+
+void LiteTranslator::Barrier(const BarrierArgs& args) {
+  switch (args.op) {
+    case BarrierOp::kDmb:
+    case BarrierOp::kDsb:
+      as_.Mfence();
+      return;
+    case BarrierOp::kIsb:
+      return;
+    case BarrierOp::kClrex:
+      return Fail();
+  }
+}
+
+void LiteTranslator::SystemRegister(const SystemRegisterArgs& args) {
+  if (args.reg != SysReg::kTpidrEl0) {
+    return Fail();
+  }
+  if (args.read) {
+    as_.Movq(as_.rcx, State(kTlsOffset));
+    StoreReg(args.rt, as_.rcx, true);
+  } else {
+    LoadReg(as_.rcx, args.rt, true);
+    as_.Movq(State(kTlsOffset), as_.rcx);
+  }
+}
+
+// ---- Memory ----
+
+void LiteTranslator::ApplyTbi(Register addr) {
+  // EL0 Top Byte Ignore: bits 63:56 don't take part in addressing.
+  as_.Shlq(addr, int8_t{8});
+  as_.Shrq(addr, int8_t{8});
+  // Addresses at or above 2^47 are non-canonical on the host (a #GP, reported
+  // as SI_KERNEL without an address); the interpreter raises Linux's
+  // SEGV_MAPERR for them, so let it run this instruction.
+  CHECK_LT(num_interpret_paths_, kMaxRecoveries);
+  Assembler::Label* label = as_.MakeLabel();
+  as_.Movq(as_.r11, addr);
+  as_.Shrq(as_.r11, int8_t{47});
+  as_.Jcc(Condition::kNotZero, *label);
+  interpret_paths_[num_interpret_paths_++] = {label, pc_};
+}
+
+void LiteTranslator::RecoveryPoint() {
+  CHECK_LT(num_recoveries_, kMaxRecoveries);
+  Assembler::Label* label = as_.MakeLabel();
+  as_.SetRecoveryPoint(label);
+  recoveries_[num_recoveries_++] = {label, pc_};
+}
+
+void LiteTranslator::EmitRecoveryCode() {
+  // Interpret one instruction, then continue wherever it left the PC (a
+  // fault leaves it on the instruction with the guest signal pending).
+  for (int i = 0; i < num_interpret_paths_; i++) {
+    as_.Bind(interpret_paths_[i].label);
+    as_.Movq(as_.rdi, static_cast<int64_t>(interpret_paths_[i].pc));
+    as_.Movq(State(offsetof(ThreadState, cpu.insn_addr)), as_.rdi);
+    as_.Movq(State(offsetof(ThreadState, residence)), kOutsideGeneratedCode);
+    as_.Movq(as_.rdi, as_.rbp);
+    as_.Call(reinterpret_cast<const void*>(&InterpretInsn));
+    as_.Movq(State(offsetof(ThreadState, residence)), kInsideGeneratedCode);
+    as_.Movq(as_.rax, State(offsetof(ThreadState, cpu.insn_addr)));
+    EmitIndirectDispatch(&as_, as_.rax);
+  }
+
+  // A fault at a recovery point lands here: the instruction's state is still
+  // unmodified, so leave with its PC and let the guest signal be delivered.
+  for (int i = 0; i < num_recoveries_; i++) {
+    as_.Bind(recoveries_[i].label);
+    as_.Movq(as_.rax, static_cast<int64_t>(recoveries_[i].pc));
+    EmitExitGeneratedCode(&as_, as_.rax);
+  }
+}
+
+// rdx holds the (TBI-cleared) address; uses rax and xmm0.
+bool LiteTranslator::EmitMemAccess(MemOp op, uint8_t size_log2, uint8_t rt, Register addr) {
+  Operand mem{.base = addr};
+  unsigned size = 1u << size_log2;
+  switch (op) {
+    case MemOp::kPrefetch:
+      return true;
+    case MemOp::kStore:
+      LoadReg(as_.rax, rt, true);
+      RecoveryPoint();
+      switch (size) {
+        case 1:
+          as_.Movb(mem, as_.rax);
+          break;
+        case 2:
+          as_.Movw(mem, as_.rax);
+          break;
+        case 4:
+          as_.Movl(mem, as_.rax);
+          break;
+        default:
+          as_.Movq(mem, as_.rax);
+          break;
+      }
+      return true;
+    case MemOp::kLoad:
+      RecoveryPoint();
+      switch (size) {
+        case 1:
+          as_.Movzxbl(as_.rax, mem);
+          break;
+        case 2:
+          as_.Movzxwl(as_.rax, mem);
+          break;
+        case 4:
+          as_.Movl(as_.rax, mem);
+          break;
+        default:
+          as_.Movq(as_.rax, mem);
+          break;
+      }
+      StoreReg(rt, as_.rax, true);
+      return true;
+    case MemOp::kLoadSigned32:
+      RecoveryPoint();
+      size == 1 ? as_.Movsxbl(as_.rax, mem) : as_.Movsxwl(as_.rax, mem);
+      StoreReg(rt, as_.rax, false);
+      return true;
+    case MemOp::kLoadSigned64:
+      RecoveryPoint();
+      size == 1   ? as_.Movsxbq(as_.rax, mem)
+      : size == 2 ? as_.Movsxwq(as_.rax, mem)
+                  : as_.Movsxlq(as_.rax, mem);
+      StoreReg(rt, as_.rax, true);
+      return true;
+    case MemOp::kLoadFp:
+      RecoveryPoint();
+      if (size == 16) {
+        as_.Movdqu(as_.xmm0, mem);
+        as_.Movdqu(State(VRegOffset(rt)), as_.xmm0);
+        return true;
+      }
+      switch (size) {
+        case 1:
+          as_.Movzxbl(as_.rax, mem);
+          break;
+        case 2:
+          as_.Movzxwl(as_.rax, mem);
+          break;
+        case 4:
+          as_.Movl(as_.rax, mem);
+          break;
+        default:
+          as_.Movq(as_.rax, mem);
+          break;
+      }
+      as_.Movq(State(VRegOffset(rt)), as_.rax);
+      as_.Movq(State(VRegOffset(rt) + 8), 0);
+      return true;
+    case MemOp::kStoreFp:
+      if (size == 16) {
+        as_.Movdqu(as_.xmm0, State(VRegOffset(rt)));
+        RecoveryPoint();
+        as_.Movdqu(mem, as_.xmm0);
+        return true;
+      }
+      as_.Movq(as_.rax, State(VRegOffset(rt)));
+      RecoveryPoint();
+      switch (size) {
+        case 1:
+          as_.Movb(mem, as_.rax);
+          break;
+        case 2:
+          as_.Movw(mem, as_.rax);
+          break;
+        case 4:
+          as_.Movl(mem, as_.rax);
+          break;
+        default:
+          as_.Movq(mem, as_.rax);
+          break;
+      }
+      return true;
+  }
+  return false;
+}
+
+void LiteTranslator::LoadLiteral(const LoadLiteralArgs& args) {
+  if (args.op == MemOp::kPrefetch) {
+    return;
+  }
+  as_.Movq(as_.rdx, static_cast<int64_t>(pc_ + args.offset));
+  EmitMemAccess(args.op, args.size_log2, args.rt, as_.rdx);
+}
+
+void LiteTranslator::LoadStoreImm(const LoadStoreImmArgs& args) {
+  if (args.op == MemOp::kPrefetch) {
+    return;
+  }
+  LoadReg(as_.rcx, args.rn, true);
+  as_.Movq(as_.rdx, as_.rcx);
+  if (args.mode != IndexMode::kPostIndex && args.offset) {
+    as_.Addq(as_.rdx, static_cast<int32_t>(args.offset));
+  }
+  ApplyTbi(as_.rdx);
+  EmitMemAccess(args.op, args.size_log2, args.rt, as_.rdx);
+  if (args.mode != IndexMode::kOffset) {
+    as_.Addq(as_.rcx, static_cast<int32_t>(args.offset));
+    StoreReg(args.rn, as_.rcx, true);
+  }
+}
+
+void LiteTranslator::LoadStoreReg(const LoadStoreRegArgs& args) {
+  if (args.op == MemOp::kPrefetch) {
+    return;
+  }
+  LoadReg(as_.rdx, args.rm, true);
+  ExtendReg(as_.rdx, args.ext, args.shift);
+  LoadReg(as_.rcx, args.rn, true);
+  as_.Addq(as_.rdx, as_.rcx);
+  ApplyTbi(as_.rdx);
+  EmitMemAccess(args.op, args.size_log2, args.rt, as_.rdx);
+}
+
+void LiteTranslator::LoadStorePair(const LoadStorePairArgs& args) {
+  unsigned size = 1u << args.size_log2;
+  LoadReg(as_.rcx, args.rn, true);
+  as_.Movq(as_.rdx, as_.rcx);
+  if (args.mode != IndexMode::kPostIndex && args.offset) {
+    as_.Addq(as_.rdx, static_cast<int32_t>(args.offset));
+  }
+  ApplyTbi(as_.rdx);
+  Operand first{.base = as_.rdx};
+  Operand second{.base = as_.rdx, .disp = static_cast<int32_t>(size)};
+
+  if (args.load) {
+    // Both loads before any register write: a fault leaves them unchanged.
+    if (args.fp && size == 16) {
+      RecoveryPoint();
+      as_.Movdqu(as_.xmm0, first);
+      RecoveryPoint();
+      as_.Movdqu(as_.xmm1, second);
+      as_.Movdqu(State(VRegOffset(args.rt)), as_.xmm0);
+      as_.Movdqu(State(VRegOffset(args.rt2)), as_.xmm1);
+    } else {
+      RecoveryPoint();
+      size == 8 ? as_.Movq(as_.rax, first) : as_.Movl(as_.rax, first);
+      RecoveryPoint();
+      size == 8 ? as_.Movq(as_.r8, second) : as_.Movl(as_.r8, second);
+      if (args.fp) {
+        as_.Movq(State(VRegOffset(args.rt)), as_.rax);
+        as_.Movq(State(VRegOffset(args.rt) + 8), 0);
+        as_.Movq(State(VRegOffset(args.rt2)), as_.r8);
+        as_.Movq(State(VRegOffset(args.rt2) + 8), 0);
+      } else {
+        if (args.sign_extend) {
+          as_.Movsxlq(as_.rax, as_.rax);
+          as_.Movsxlq(as_.r8, as_.r8);
+        }
+        StoreReg(args.rt, as_.rax, true);
+        StoreReg(args.rt2, as_.r8, true);
+      }
+    }
+  } else if (args.fp && size == 16) {
+    if (host_platform::kHasAVX) {
+      // One 32-byte store: all or nothing, and the fault address is the
+      // first faulting byte, as for the interpreter.
+      as_.Vmovdqu(as_.xmm0, State(VRegOffset(args.rt)));
+      as_.Vmovdqu(as_.xmm1, State(VRegOffset(args.rt2)));
+      as_.Vinsertf128(as_.ymm0, as_.ymm0, as_.xmm1, int8_t{1});
+      RecoveryPoint();
+      as_.Vmovdqu(first, as_.ymm0);
+      as_.Vzeroupper();
+    } else {
+      // Lower half first (the right fault address unless only the upper
+      // half faults, which then leaves the lower half written).
+      as_.Movdqu(as_.xmm0, State(VRegOffset(args.rt)));
+      as_.Movdqu(as_.xmm1, State(VRegOffset(args.rt2)));
+      RecoveryPoint();
+      as_.Movdqu(first, as_.xmm0);
+      RecoveryPoint();
+      as_.Movdqu(second, as_.xmm1);
+    }
+  } else {
+    // One host store for the whole pair: all of it or nothing is written.
+    if (args.fp) {
+      as_.Movq(as_.rax, State(VRegOffset(args.rt)));
+      as_.Movq(as_.r8, State(VRegOffset(args.rt2)));
+    } else {
+      LoadReg(as_.rax, args.rt, true);
+      LoadReg(as_.r8, args.rt2, true);
+    }
+    if (size == 4) {
+      as_.Movl(as_.rax, as_.rax);
+      as_.Shlq(as_.r8, int8_t{32});
+      as_.Orq(as_.rax, as_.r8);
+      RecoveryPoint();
+      as_.Movq(first, as_.rax);
+    } else {
+      as_.Movq(as_.xmm0, as_.rax);
+      as_.Movq(as_.xmm1, as_.r8);
+      as_.Punpcklqdq(as_.xmm0, as_.xmm1);
+      RecoveryPoint();
+      as_.Movdqu(first, as_.xmm0);
+    }
+  }
+  if (args.mode != IndexMode::kOffset) {
+    as_.Addq(as_.rcx, static_cast<int32_t>(args.offset));
+    StoreReg(args.rn, as_.rcx, true);
+  }
+}
+
+}  // namespace berberis::arm64

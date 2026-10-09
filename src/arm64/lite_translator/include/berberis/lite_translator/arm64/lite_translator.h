@@ -1,0 +1,131 @@
+// ARM64 → x86-64 lite translator (docs/jit.md): a decoder consumer, like
+// arm64::Interpreter, that emits one x86-64 template per guest instruction.
+// Guest state stays in ThreadState (rbp); instructions without a template
+// make the region end before them (the interpreter runs them).
+
+#ifndef BERBERIS_LITE_TRANSLATOR_ARM64_LITE_TRANSLATOR_H_
+#define BERBERIS_LITE_TRANSLATOR_ARM64_LITE_TRANSLATOR_H_
+
+#include <cstdint>
+
+#include "berberis/assembler/machine_code.h"
+#include "berberis/assembler/x86_64.h"
+#include "berberis/decoder/arm64/decoder.h"
+#include "berberis/guest_state/guest_addr.h"
+
+namespace berberis::arm64 {
+
+class LiteTranslator {
+ public:
+  using Assembler = x86_64::Assembler;
+  using Register = Assembler::Register;
+  using Condition = Assembler::Condition;
+  using Operand = Assembler::Operand;
+
+  explicit LiteTranslator(MachineCode* machine_code) : as_(machine_code) {}
+
+  // ---- Region driver interface ----
+
+  void StartInsn(GuestAddr pc);
+  // False if the last instruction has no template; then no code was emitted
+  // for it.
+  bool success() const { return success_; }
+  // True after an instruction that left the region (branches).
+  bool region_end() const { return region_end_; }
+  // Falls through to the guest code at pc.
+  void ExitRegion(GuestAddr pc);
+  void Finalize() { as_.Finalize(); }
+
+  // ---- Decoder consumer interface ----
+
+  void Undefined() { Fail(); }
+  void Nop() {}
+  void PcRel(const PcRelArgs& args);
+  void AddSubImm(const AddSubImmArgs& args);
+  void LogicalImm(const LogicalImmArgs& args);
+  void MoveWide(const MoveWideArgs& args);
+  void Bitfield(const BitfieldArgs& args);
+  void Extract(const ExtractArgs& args);
+  void CondBranch(const CondBranchArgs& args);
+  void BranchImm(const BranchImmArgs& args);
+  void BranchReg(const BranchRegArgs& args);
+  void CompareBranch(const CompareBranchArgs& args);
+  void TestBranch(const TestBranchArgs& args);
+  void Svc(const ExceptionArgs&) { Fail(); }
+  void Brk(const ExceptionArgs&) { Fail(); }
+  void Barrier(const BarrierArgs& args);
+  void SystemRegister(const SystemRegisterArgs& args);
+  void CacheMaintenance(const CacheOpArgs&) { Fail(); }
+  void LoadLiteral(const LoadLiteralArgs& args);
+  void LoadStoreImm(const LoadStoreImmArgs& args);
+  void LoadStoreReg(const LoadStoreRegArgs& args);
+  void LoadStorePair(const LoadStorePairArgs& args);
+  void Ordered(const OrderedArgs&) { Fail(); }
+  void Atomic(const AtomicArgs&) { Fail(); }
+  void Simd(const SimdArgs&) { Fail(); }
+  void SimdStruct(const SimdStructArgs&) { Fail(); }
+  void LogicalShifted(const LogicalShiftedArgs& args);
+  void AddSubShifted(const AddSubShiftedArgs& args);
+  void AddSubExtended(const AddSubExtendedArgs& args);
+  void AddSubCarry(const AddSubCarryArgs& args);
+  void CondCompare(const CondCompareArgs& args);
+  void CondSelect(const CondSelectArgs& args);
+  void DataProc3(const DataProc3Args& args);
+  void DataProc2(const DataProc2Args& args);
+  void DataProc1(const DataProc1Args& args);
+
+ private:
+  void Fail();
+
+  // Guest registers (kRegZR reads as 0, writes are dropped; kRegSP is SP).
+  void LoadReg(Register dst, uint8_t reg, bool sf);
+  void StoreReg(uint8_t reg, Register src, bool sf);
+  void ShiftReg(Register reg, bool sf, Shift shift, uint8_t amount);
+  void ExtendReg(Register reg, Extend ext, uint8_t shift);
+
+  // NZCV from the host flags of the last x86 add/sub/logical op. inverted_carry:
+  // x86 CF is a borrow (sub), the inverse of Arm's C.
+  void StoreFlags(bool inverted_carry);
+  void StoreNzcvConstant(uint8_t nzcv);
+  // Loads the guest NZCV into the host flags (clobbers rax and r11) and
+  // returns the x86 condition equivalent to cond.
+  Condition LoadFlagsForCond(Cond cond);
+  // x86 add/sub of `src` into `dst`; set_flags stores NZCV.
+  void EmitAddSub(bool sf, bool sub, bool set_flags, Register dst, Register src);
+
+  // Memory: `addr` gets Top Byte Ignore applied; each access is a recovery point.
+  void ApplyTbi(Register addr);
+  bool EmitMemAccess(MemOp op, uint8_t size_log2, uint8_t rt, Register addr);
+  void RecoveryPoint();
+
+  void ExitRegionTo(GuestAddr target);
+
+  Assembler as_;
+  GuestAddr pc_ = 0;
+  uint32_t insn_start_ = 0;
+  bool success_ = true;
+  bool region_end_ = false;
+  // Recovery code: one exit per faulting-capable instruction, bound at the
+  // end of the region.
+  struct Recovery {
+    Assembler::Label* label;
+    GuestAddr pc;
+  };
+  static constexpr int kMaxRecoveries = 512;
+  Recovery recoveries_[kMaxRecoveries];
+  int num_recoveries_ = 0;
+  // Slow paths: the instruction runs in the interpreter instead (addresses
+  // the host can't fault precisely). Same bookkeeping as recoveries.
+  Recovery interpret_paths_[kMaxRecoveries];
+  int num_interpret_paths_ = 0;
+
+ public:
+  void EmitRecoveryCode();
+  bool has_room_for_recovery() const {
+    return num_recoveries_ < kMaxRecoveries - 4 && num_interpret_paths_ < kMaxRecoveries - 4;
+  }
+};
+
+}  // namespace berberis::arm64
+
+#endif  // BERBERIS_LITE_TRANSLATOR_ARM64_LITE_TRANSLATOR_H_
