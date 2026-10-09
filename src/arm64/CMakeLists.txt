@@ -96,6 +96,7 @@ target_link_libraries(bb_guest_os_primitives_arm64 PUBLIC bb_runtime_primitives_
 add_library(bb_kernel_api_arm64 STATIC
   kernel_api/syscall_emulation.cc
   kernel_api/open_emulation_arm64.cc
+  kernel_api/proc_emulation_arm64.cc
   ${BB}/kernel_api/exec_emulation.cc
   ${BB}/kernel_api/fcntl_emulation.cc
   ${BB}/kernel_api/main_executable_real_path_emulation.cc
@@ -108,7 +109,8 @@ add_library(bb_kernel_api_arm64 STATIC
   ${BB}/kernel_api/riscv64/syscall_emulation_arch.cc
   ${BB}/kernel_api/runtime_bridge.cc
   ${BB}/kernel_api/sigevent_emulation.cc)
-target_include_directories(bb_kernel_api_arm64 PRIVATE ${BB}/kernel_api)
+target_include_directories(bb_kernel_api_arm64 PRIVATE ${BB}/kernel_api
+  PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/kernel_api/include)
 target_link_libraries(bb_kernel_api_arm64 PUBLIC
   bp_libberberis_kernel_api_headers bb_guest_os_primitives_arm64
   bp_libberberis_guest_state_arm64 bb_runtime_primitives_arm64

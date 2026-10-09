@@ -29,6 +29,7 @@
 #include "berberis/guest_os_primitives/scoped_pending_signals.h"
 #include "berberis/guest_state/guest_addr.h"
 #include "berberis/guest_state/guest_state.h"
+#include "berberis/kernel_api/arm64/proc_emulation.h"
 #include "berberis/kernel_api/sys_mman_emulation.h"
 #include "berberis/runtime_primitives/arm64/hwcap.h"
 #include "berberis/runtime/berberis.h"
@@ -85,6 +86,7 @@ GuestAddr InitInitialStack(GuestAddr stack_top,
   const uint64_t auxv[] = {
       AT_HWCAP,  arm64::kGuestHwcap,
       AT_HWCAP2, arm64::kGuestHwcap2,
+      AT_PLATFORM, ToGuestAddr(arm64::kGuestPlatform),
       AT_PAGESZ, static_cast<uint64_t>(sysconf(_SC_PAGESIZE)),
       AT_CLKTCK, static_cast<uint64_t>(sysconf(_SC_CLK_TCK)),
       AT_PHDR,   ToGuestAddr(elf.phdr_table()),
@@ -108,6 +110,7 @@ GuestAddr InitInitialStack(GuestAddr stack_top,
     envc++;
   }
 
+  SetGuestAuxv(auxv, sizeof(auxv));  // for /proc/self/auxv
   size_t frame_size = sizeof(uint64_t) * (1 + (argc + 1) + (envc + 1)) + sizeof(auxv);
   GuestAddr sp = stack_top - frame_size;
   sp = AlignDown(sp, kStackAlignment);

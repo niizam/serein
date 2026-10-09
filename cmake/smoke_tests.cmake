@@ -60,7 +60,7 @@ if(BB_AARCH64_CC)
   # Static glibc program: the M2 exit criterion.
   bb_guest_program_libc(hello_glibc_arm64 ${BB_AARCH64_CC} ${CMAKE_SOURCE_DIR}/tests/smoke/hello_glibc.c)
   add_test(NAME smoke_arm64_glibc_hello
-    COMMAND sh -c "out=$(\"$0\" \"$1\" a b); rc=$?; echo \"$out\"; [ $rc -eq 42 ] && [ \"$out\" = 'hello from glibc, argc=3, glibc|3|beef|-1234567890123, len=27' ]"
+    COMMAND sh -c "out=$(\"$0\" \"$1\" a b); rc=$?; echo \"$out\"; [ $rc -eq 42 ] && [ \"$out\" = 'hello from glibc, argc=3, glibc|3|beef|-1234567890123, len=27, machine=aarch64, cpuinfo=ok' ]"
             $<TARGET_FILE:bb_program_runner_arm64> ${CMAKE_BINARY_DIR}/guest/hello_glibc_arm64)
 
   # Differential instruction test: the runner's output must equal the golden

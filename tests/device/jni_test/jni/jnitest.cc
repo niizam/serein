@@ -1,19 +1,26 @@
 // Native half of the ARM64 NativeBridge test app (arm64-v8a only).
+#include <dirent.h>
+#include <stdio.h>
 #include <errno.h>
 #include <jni.h>
 #include <linux/futex.h>
 #include <sys/syscall.h>
 #include <math.h>
 #include <pthread.h>
+#include <semaphore.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/sysinfo.h>
+#include <sys/auxv.h>
+#include <sys/utsname.h>
 #include <unistd.h>
 
 #include <atomic>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -74,6 +81,7 @@ volatile sig_atomic_t g_signal;
 void Handler(int sig) { g_signal = sig; }
 
 std::string GcSignalProtocol();
+std::string CpuCount();
 
 // Pure-native checks; returns "" or a description of the first failure.
 jstring RunNativeChecks(JNIEnv* env, jclass) {
@@ -109,23 +117,55 @@ jstring RunNativeChecks(JNIEnv* env, jclass) {
   // getpid through the syscall layer.
   if (getpid() <= 0) err += "getpid;";
   err += GcSignalProtocol();
+  err += CpuCount();
+  struct utsname u;
+  if (uname(&u) != 0 || strcmp(u.machine, "aarch64") != 0) err += "uname;";
+  const char* platform = reinterpret_cast<const char*>(getauxval(AT_PLATFORM));
+  if (!platform || strcmp(platform, "aarch64") != 0) err += "at_platform;";
+  // ART bind-mounts a file over /proc/cpuinfo in app processes; guests must
+  // still read one arm64 block per CPU.
+  int processors = 0;
+  if (FILE* f = fopen("/proc/cpuinfo", "re")) {
+    char line[256];
+    while (fgets(line, sizeof(line), f)) {
+      if (strncmp(line, "processor\t:", 11) == 0) processors++;
+    }
+    fclose(f);
+  }
+  if (processors != get_nprocs()) err += "cpuinfo(" + std::to_string(processors) + ");";
+  // /proc/self/auxv must be the guest's vector, not the host's.
+  unsigned long proc_hwcap = 0;
+  if (FILE* f = fopen("/proc/self/auxv", "re")) {
+    unsigned long kv[2];
+    while (fread(kv, sizeof(kv), 1, f) == 1 && kv[0] != AT_NULL) {
+      if (kv[0] == AT_HWCAP) proc_hwcap = kv[1];
+    }
+    fclose(f);
+  }
+  if (proc_hwcap != getauxval(AT_HWCAP)) err += "proc-auxv;";
   return env->NewStringUTF(err.c_str());
 }
 
-// The Boehm GC thread-stop protocol (used by IL2CPP/Unity) around a futex
-// wait: SIGPWR's handler waits in sigsuspend for SIGXCPU; both handlers have
-// SA_RESTART, so the interrupted FUTEX_WAIT must restart: no EINTR.
+// The Boehm GC thread-stop protocol (pthread_stop_world.c, used by
+// IL2CPP/Unity) against a thread blocked in FUTEX_WAIT. SIGPWR's handler
+// keeps SIGXCPU blocked, acks, and waits for it in sigsuspend; both handlers
+// have SA_RESTART, so the interrupted FUTEX_WAIT must restart: no EINTR.
 int g_futex_word;
-std::atomic<int> g_suspended, g_resumed, g_eintr;
+std::atomic<int> g_stop_count, g_eintr;
+sem_t g_ack;
 
-void GcRestartHandler(int) { g_resumed++; }
+void GcRestartHandler(int) {}
 
 void GcSuspendHandler(int) {
+  int my = g_stop_count.load();
   sigset_t mask;
   sigfillset(&mask);
   sigdelset(&mask, SIGXCPU);
-  g_suspended++;
-  sigsuspend(&mask);
+  sem_post(&g_ack);
+  do {
+    sigsuspend(&mask);
+  } while (g_stop_count.load() == my);
+  sem_post(&g_ack);
 }
 
 void* FutexWaiter(void*) {
@@ -140,31 +180,55 @@ std::string GcSignalProtocol() {
   struct sigaction sa = {};
   sa.sa_flags = SA_RESTART;
   sigfillset(&sa.sa_mask);
-  sigdelset(&sa.sa_mask, SIGXCPU);
   sa.sa_handler = GcSuspendHandler;
   sigaction(SIGPWR, &sa, nullptr);
   sigemptyset(&sa.sa_mask);
   sa.sa_handler = GcRestartHandler;
   sigaction(SIGXCPU, &sa, nullptr);
+  sem_init(&g_ack, 0, 0);
   pthread_t t;
   pthread_create(&t, nullptr, FutexWaiter, nullptr);
   usleep(50000);
-  for (int i = 0; i < 20; i++) {
-    int before = g_suspended.load();
+  for (int i = 0; i < 500; i++) {
+    g_stop_count++;
     pthread_kill(t, SIGPWR);
-    while (g_suspended.load() == before) usleep(100);
-    usleep(1000);
+    while (sem_wait(&g_ack) != 0) {
+    }
+    g_stop_count++;
     pthread_kill(t, SIGXCPU);
-    usleep(2000);
+    while (sem_wait(&g_ack) != 0) {
+    }
   }
   __atomic_store_n(&g_futex_word, 1, __ATOMIC_SEQ_CST);
   syscall(__NR_futex, &g_futex_word, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
   pthread_join(t, nullptr);
-  if (g_eintr.load() != 0 || g_resumed.load() != 20) {
-    return "gc-signals(eintr=" + std::to_string(g_eintr.load()) +
-           ",resumed=" + std::to_string(g_resumed.load()) + ");";
-  }
+  if (g_eintr.load() != 0) return "gc-signals(eintr=" + std::to_string(g_eintr.load()) + ");";
   return "";
+}
+
+// Every way a program counts CPUs must agree and be >= 1 (Unity sizes its
+// job system from these).
+std::string CpuCount() {
+  cpu_set_t set;
+  CPU_ZERO(&set);
+  sched_getaffinity(0, sizeof(set), &set);
+  int dir_cpus = 0;
+  if (DIR* d = opendir("/sys/devices/system/cpu")) {
+    while (dirent* e = readdir(d)) {
+      if (!strncmp(e->d_name, "cpu", 3) && e->d_name[3] >= '0' && e->d_name[3] <= '9') dir_cpus++;
+    }
+    closedir(d);
+  }
+  long counts[] = {sysconf(_SC_NPROCESSORS_CONF), sysconf(_SC_NPROCESSORS_ONLN), get_nprocs(),
+                   get_nprocs_conf(), static_cast<long>(std::thread::hardware_concurrency()),
+                   CPU_COUNT(&set), dir_cpus};
+  std::string all;
+  bool ok = true;
+  for (long c : counts) {
+    all += std::to_string(c) + ",";
+    ok = ok && c >= 1 && c == counts[0];
+  }
+  return ok ? "" : "cpus(" + all + ");";
 }
 
 }  // namespace

@@ -25,6 +25,10 @@ inline constexpr uint64_t kGuestHwcap = kHwcapFp | kHwcapAsimd | kHwcapAes | kHw
                                         kHwcapSha1 | kHwcapSha2 | kHwcapCrc32 | kHwcapAtomics;
 inline constexpr uint64_t kGuestHwcap2 = 0;
 
+// AT_PLATFORM string: Linux's ELF_PLATFORM for arm64
+// (arch/arm64/include/asm/elf.h).
+inline constexpr char kGuestPlatform[] = "aarch64";
+
 }  // namespace berberis::arm64
 
 #endif  // BERBERIS_RUNTIME_PRIMITIVES_ARM64_HWCAP_H_

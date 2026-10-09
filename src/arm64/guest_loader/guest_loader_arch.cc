@@ -16,6 +16,7 @@
 
 #include "berberis/base/bit_util.h"
 #include "berberis/guest_state/guest_addr.h"
+#include "berberis/kernel_api/arm64/proc_emulation.h"  // SetGuestAuxv
 #include "berberis/kernel_api/exec_emulation.h"  // DemangleGuestEnvp
 #include "berberis/runtime_primitives/arm64/hwcap.h"
 
@@ -46,6 +47,7 @@ GuestAddr InitKernelArgs(GuestAddr guest_sp,
   const uint64_t auxv[] = {
       AT_HWCAP,        arm64::kGuestHwcap,
       AT_HWCAP2,       arm64::kGuestHwcap2,
+      AT_PLATFORM,     ToGuestAddr(arm64::kGuestPlatform),
       AT_RANDOM,       ToGuestAddr(random_bytes),
       AT_SECURE,       false,
       AT_BASE,         linker_base_addr,
@@ -61,6 +63,8 @@ GuestAddr InitKernelArgs(GuestAddr guest_sp,
       AT_EGID,         getegid(),
       AT_NULL,
   };
+
+  SetGuestAuxv(auxv, sizeof(auxv));  // for /proc/self/auxv
 
   size_t envp_count = 0;  // environment variables + nullptr
   while (envp[envp_count++] != nullptr) {

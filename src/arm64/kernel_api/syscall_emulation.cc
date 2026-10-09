@@ -15,11 +15,15 @@
 #include <fcntl.h>  // AT_SYMLINK_NOFOLLOW
 #include <linux/unistd.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
+#include <sys/utsname.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <unistd.h>
 
 #include <cerrno>
+#include <cstdio>
+#include <cstring>
 
 #include "berberis/base/bit_util.h"
 #include "berberis/base/logging.h"
@@ -33,7 +37,9 @@
 #include "berberis/kernel_api/main_executable_real_path_emulation.h"
 #include "berberis/kernel_api/runtime_bridge.h"
 #include "berberis/kernel_api/syscall_emulation_common.h"
+#include "berberis/kernel_api/open_emulation.h"
 #include "berberis/runtime_primitives/arm64/debug_trace.h"
+#include "berberis/kernel_api/arm64/proc_emulation.h"
 
 // asm-generic ABI pieces shared with the riscv64 guest (identical layouts).
 #include "riscv64/epoll_emulation.h"
@@ -80,8 +86,46 @@ long RunGuestSyscall___NR_newfstatat(long arg_1, long arg_2, long arg_3, long ar
   return result;
 }
 
+// uname reports the guest's machine, "aarch64" (UTS_MACHINE of Linux's
+// arch/arm64), not the host's: programs pick per-architecture code paths from
+// it (Unity's CPU detection does).
+long UnameForGuest(long arg_1) {
+  auto* buf = bit_cast<struct utsname*>(arg_1);
+  long result = syscall(__NR_uname, buf);
+  if (result == 0) {
+    strncpy(buf->machine, "aarch64", sizeof(buf->machine));
+  }
+  return result;
+}
+
 // RunGuestSyscallImpl.
 #include "gen_syscall_emulation_arm64_to_x86_64-inl.h"
+
+constexpr long kGuestNrOpenat = 56;  // asm-generic
+constexpr long kGuestNrUname = 160;
+
+// Syscalls the generated table passes through but the guest must see
+// differently, then the generated table.
+long DispatchGuestSyscall(long guest_nr, const uint64_t* x) {
+  if (guest_nr == kGuestNrUname) {
+    return UnameForGuest(static_cast<long>(x[0]));
+  }
+  if (guest_nr == kGuestNrOpenat) {
+    int fd = TryOpenGuestProcFile(static_cast<int>(x[0]),
+                                  bit_cast<const char*>(x[1]),
+                                  ToHostOpenFlags(static_cast<int>(x[2])));
+    if (fd != -2) {
+      return fd;
+    }
+  }
+  return RunGuestSyscallImpl(guest_nr,
+                             static_cast<long>(x[0]),
+                             static_cast<long>(x[1]),
+                             static_cast<long>(x[2]),
+                             static_cast<long>(x[3]),
+                             static_cast<long>(x[4]),
+                             static_cast<long>(x[5]));
+}
 
 // Opt-in tracing (debug_trace.h): every guest futex call before and after,
 // with the guest PC/LR, and every rt_sigaction.
@@ -103,29 +147,53 @@ void RunGuestSyscall(ThreadState* state) {
   if (guest_nr == kGuestNrRtSigaction && x[1] != 0 && arm64::DebugTraceEnabled()) {
     // struct sigaction (arm64): handler, flags, restorer, mask.
     const uint64_t* act = reinterpret_cast<const uint64_t*>(x[1]);
-    ALOGI("rt_sigaction tid=%d sig=%lu handler=0x%lx flags=0x%lx", gettid(),
+    ALOGI("rt_sigaction tid=%d sig=%lu handler=0x%lx flags=0x%lx mask=0x%lx", gettid(),
           static_cast<unsigned long>(x[0]), static_cast<unsigned long>(act[0]),
-          static_cast<unsigned long>(act[1]));
+          static_cast<unsigned long>(act[1]), static_cast<unsigned long>(act[3]));
   }
   const long guest_sig = static_cast<long>(x[0]);
   const bool trace = guest_nr == kGuestNrFutex && arm64::DebugTraceEnabled();
   if (trace) {
-    ALOGI("futex tid=%d pc=0x%lx lr=0x%lx uaddr=0x%lx op=%lu val=0x%lx *uaddr=0x%x",
+    ALOGI("futex tid=%d pc=0x%lx lr=0x%lx uaddr=0x%lx op=%lu val=0x%lx *uaddr=0x%x timeout=0x%lx",
           gettid(), static_cast<unsigned long>(state->cpu.insn_addr),
           static_cast<unsigned long>(x[30]), static_cast<unsigned long>(x[0]),
           static_cast<unsigned long>(x[1]), static_cast<unsigned long>(x[2]),
-          *reinterpret_cast<const unsigned*>(x[0]));
+          *reinterpret_cast<const unsigned*>(x[0]), static_cast<unsigned long>(x[3]));
+    if ((x[1] & 0x7f) == 0) {  // FUTEX_WAIT: frame-pointer chain of the waiter
+      char chain[256];
+      int len = 0;
+      uint64_t fp = x[29];
+      for (int i = 0; i < 10 && fp != 0 && (fp & 0xf) == 0 && fp < (uint64_t{1} << 47); i++) {
+        // x29 may not hold a frame pointer: read through the kernel, which
+        // fails cleanly on unmapped memory instead of faulting.
+        uint64_t frame[2];
+        iovec local = {frame, sizeof(frame)};
+        iovec remote = {reinterpret_cast<void*>(fp), sizeof(frame)};
+        if (process_vm_readv(getpid(), &local, 1, &remote, 1, 0) != sizeof(frame)) break;
+        len += snprintf(chain + len, sizeof(chain) - len, " %lx", static_cast<unsigned long>(frame[1]));
+        if (frame[0] <= fp || len >= static_cast<int>(sizeof(chain)) - 20) break;
+        fp = frame[0];
+      }
+      ALOGI("futex tid=%d sp=0x%lx fp=0x%lx chain:%s", gettid(),
+            static_cast<unsigned long>(state->cpu.sp), static_cast<unsigned long>(x[29]),
+            len ? chain : " (none)");
+    }
   }
-  long result = RunGuestSyscallImpl(guest_nr,
-                                    static_cast<long>(x[0]),
-                                    static_cast<long>(x[1]),
-                                    static_cast<long>(x[2]),
-                                    static_cast<long>(x[3]),
-                                    static_cast<long>(x[4]),
-                                    static_cast<long>(x[5]));
+  long result = DispatchGuestSyscall(guest_nr, x);
   x[0] = static_cast<uint64_t>(result == -1 ? -errno : result);
   if (trace) {
     ALOGI("futex tid=%d done -> %ld", gettid(), static_cast<long>(x[0]));
+    if (static_cast<long>(x[0]) == -EINTR) {
+      for (int sig : {24, 30}) {
+        struct {
+          uint64_t handler, flags, restorer, mask;
+        } host_act = {};
+        syscall(__NR_rt_sigaction, sig, nullptr, &host_act, 8);
+        ALOGI("futex EINTR: host sig=%d handler=0x%lx flags=0x%lx", sig,
+              static_cast<unsigned long>(host_act.handler),
+              static_cast<unsigned long>(host_act.flags));
+      }
+    }
   }
   if (guest_nr == kGuestNrRtSigaction && arm64::DebugTraceEnabled()) {
     // What the kernel has for this signal now (raw syscall: no libsigchain).
