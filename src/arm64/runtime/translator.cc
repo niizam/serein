@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <cstdio>
 #include <unistd.h>
 
@@ -111,15 +112,29 @@ void TranslateRegion(GuestAddr pc) {
     auto [is_exec, exec_size] = map_shadow->GetExecutableRegionSize(pc, config::kGuestPageSize);
     CHECK(is_exec);
     MachineCode machine_code;
-    auto [success, stop_pc] = arm64::TryLiteTranslateRegion(pc, pc + exec_size, &machine_code);
+    arm64::LiteTranslator::LoopPlan plan;
+    auto [success, stop_pc] =
+        arm64::TryLiteTranslateRegion(pc, pc + exec_size, &machine_code, nullptr, &plan);
+    // A region that branches back to its start: translate it again with the
+    // loop plan, so that loop keeps its registers (docs/jit.md).
+    std::unique_ptr<MachineCode> looped;
+    if (success && plan.has_backedge && !plan.conflict) {
+      looped = std::make_unique<MachineCode>();
+      auto [success2, stop_pc2] =
+          arm64::TryLiteTranslateRegion(pc, pc + exec_size, looped.get(), &plan, nullptr);
+      if (!success2 || stop_pc2 != stop_pc) {
+        looped.reset();
+      }
+    }
+    MachineCode* code = looped ? looped.get() : &machine_code;
     if (success) {
-      HostCodeAddr host_code = GetDefaultCodePoolInstance()->Add(&machine_code);
-      RecordRegionForPerf(pc, host_code, machine_code.install_size());
+      HostCodeAddr host_code = GetDefaultCodePoolInstance()->Add(code);
+      RecordRegionForPerf(pc, host_code, code->install_size());
       cache->SetTranslatedAndUnlock(pc,
                                     entry,
                                     stop_pc - pc,
                                     GuestCodeEntry::Kind::kLiteTranslated,
-                                    {host_code, machine_code.install_size()});
+                                    {host_code, code->install_size()});
       return;
     }
   }

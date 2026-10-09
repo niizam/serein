@@ -196,9 +196,16 @@ profiled again with the gains measured.
 | Kernel | 16% | 23% (mostly `goldfish_pipe`: GPU traffic) |
 | Cycles in the window | 216 G | 175 G |
 
-Interpreter use fell from millions of calls/s to ~0.1 M/s. Next: V registers
-in XMM registers (FP loops store and reload them through memory), the
-remaining fallbacks (`frecps`, `tbl`, `mrs`, `fcmgt`, `fcvt`, `scvtf`).
+Interpreter use fell from millions of calls/s to ~0.1 M/s.
+
+**2026-10-10:** `cpu_bench` 0.074–0.079 s against native x86-64's 0.038 s
+(~2.0×): V registers in XMM registers, templates on cached registers in place,
+seven GPR slots, bitfield and V-move fast paths, loops that keep their
+registers ([jit.md](jit.md)). FGO start-up: 167 G cycles in the 40 s window
+(216 G at the baseline), 71% translated code, 2.6% runtime, 25% kernel
+(mostly GPU traffic). The `cpu_bench` criterion is met; still open: the
+remaining fallbacks (`frecps`, `tbl`, `mrs`, `fcmgt`, `fcvt`, `scvtf`), lazy
+NZCV, cheaper TBI checks.
 
 ## Risks
 

@@ -19,9 +19,12 @@ constexpr int kMaxRegionInsns = 256;
 
 std::tuple<bool, GuestAddr> TryLiteTranslateRegion(GuestAddr start_pc,
                                                    GuestAddr end_pc,
-                                                   MachineCode* machine_code) {
+                                                   MachineCode* machine_code,
+                                                   const LiteTranslator::LoopPlan* plan,
+                                                   LiteTranslator::LoopPlan* recorded) {
   LiteTranslator translator(machine_code);
   Decoder<LiteTranslator> decoder(&translator);
+  translator.BeginRegion(start_pc, plan);
   GuestAddr pc = start_pc;
   for (int count = 0;; count++) {
     if (pc >= end_pc || count >= kMaxRegionInsns) {
@@ -47,6 +50,9 @@ std::tuple<bool, GuestAddr> TryLiteTranslateRegion(GuestAddr start_pc,
   }
   translator.EmitRecoveryCode();
   translator.Finalize();
+  if (recorded != nullptr) {
+    *recorded = translator.recorded_loop_plan();
+  }
   return {true, pc};
 }
 

@@ -125,7 +125,7 @@ if(BB_AARCH64_CC)
     endif()
   endfunction()
 
-  foreach(t threads signals faults mmap futex fileio process atomics)
+  foreach(t threads signals faults mmap futex fileio process atomics loops)
     bb_arm64_m3_test(${t})
   endforeach()
 else()

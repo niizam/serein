@@ -12,10 +12,12 @@
 #include "berberis/base/checks.h"
 #include "berberis/code_gen_lib/code_gen_lib.h"
 #include "berberis/guest_state/guest_state.h"
+#include "berberis/guest_state/guest_state_opaque.h"  // kPendingSignalsPresent
 #include "berberis/interpreter/arm64/interpreter.h"  // InterpretInsn
 #include "berberis/kernel_api/run_guest_syscall.h"
 #include "berberis/runtime_primitives/arm64/profile.h"
 #include "berberis/runtime_primitives/platform.h"
+#include "berberis/runtime_primitives/runtime_library.h"  // kEntryExitGeneratedCode
 
 namespace berberis::arm64 {
 
@@ -72,6 +74,7 @@ const LiteOptions& GetLiteOptions() {
       if (is("nosb")) o.superblocks = false;
       if (is("nof")) o.host_flags = false;
       if (is("nofg")) o.region_fp_guards = false;
+      if (is("noloop")) o.region_loops = false;
       if (is("nocb")) o.cb_superblocks = false;
       p = end ? end + 1 : nullptr;
     }
@@ -79,6 +82,50 @@ const LiteOptions& GetLiteOptions() {
   }();
   return options;
 }
+
+void LiteTranslator::BeginRegion(GuestAddr start, const LoopPlan* plan) {
+  region_start_ = start;
+  plan_ = plan;
+  if (plan != nullptr) {
+    EmitCacheReload(plan->head);
+    cache_ = plan->head;
+    loop_head_ = as_.MakeLabel();
+    as_.Bind(loop_head_);
+  }
+}
+
+namespace {
+
+bool SameMapping(const LiteTranslator::RegCache& a, const LiteTranslator::RegCache& b) {
+  for (int i = 0; i < LiteTranslator::RegCache::kSlots; i++) {
+    if (a.guest[i] != b.guest[i]) {
+      return false;
+    }
+  }
+  for (int i = 0; i < LiteTranslator::RegCache::kVSlots; i++) {
+    if (a.vguest[i] != b.vguest[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Every slot dirty in `a` is dirty in `b`.
+bool DirtySubset(const LiteTranslator::RegCache& a, const LiteTranslator::RegCache& b) {
+  for (int i = 0; i < LiteTranslator::RegCache::kSlots; i++) {
+    if (a.dirty[i] && !b.dirty[i]) {
+      return false;
+    }
+  }
+  for (int i = 0; i < LiteTranslator::RegCache::kVSlots; i++) {
+    if (a.vdirty[i] && !b.vdirty[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+}  // namespace
 
 void LiteTranslator::StartInsn(GuestAddr pc) {
   pc_ = pc;
@@ -149,6 +196,35 @@ void LiteTranslator::ExitRegionTo(GuestAddr target) {
 }
 
 void LiteTranslator::EmitExitTo(GuestAddr target, const RegCache& cache) {
+  if (target == region_start_ && GetLiteOptions().region_loops && (target >> 48) == 0) {
+    if (plan_ == nullptr) {
+      // First translation: record the cache at this back-edge.
+      if (!recorded_plan_.has_backedge) {
+        recorded_plan_.has_backedge = true;
+        recorded_plan_.head = cache;
+      } else if (!SameMapping(recorded_plan_.head, cache)) {
+        recorded_plan_.conflict = true;
+      } else {
+        for (int i = 0; i < RegCache::kSlots; i++) {
+          recorded_plan_.head.dirty[i] |= cache.dirty[i];
+        }
+        for (int i = 0; i < RegCache::kVSlots; i++) {
+          recorded_plan_.head.vdirty[i] |= cache.vdirty[i];
+        }
+      }
+    } else if (loop_head_ && SameMapping(cache, plan_->head) && DirtySubset(cache, plan_->head)) {
+      // Loop to the head with every register in place (the head's state
+      // counts these slots as dirty already). Leave only for a pending
+      // signal, after writing the cache back.
+      as_.Cmpb({.base = as_.rbp, .disp = offsetof(ThreadState, pending_signals_status)},
+               kPendingSignalsPresent);
+      as_.Jcc(Condition::kNotEqual, *loop_head_);
+      EmitCacheWriteback(cache);
+      as_.Movq(as_.rax, static_cast<int64_t>(target));
+      as_.Jmp32(kEntryExitGeneratedCode);
+      return;
+    }
+  }
   EmitCacheWriteback(cache);
   if (target >> 48) {
     // Outside the translation cache's range: let the dispatcher deal with it.

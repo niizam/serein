@@ -445,3 +445,39 @@ convert templates and by the FP/SIMD register loads and stores (scalar
 
 `cpu_bench`: 0.094 → 0.080 s (lz+crc 0.024, sort 0.031, fp 0.024): **2.0×
 native x86-64**, the M8 exit target for `cpu_bench`.
+
+### Loops that keep their registers (2026-10-10)
+
+A loop whose body is one region used to leave through the dispatcher every
+iteration: dirty cached registers were written back and every register was
+reloaded at the next entry (about 11 memory operations per iteration in the
+`cpu_bench` sort loop). Now regions that branch back to their own start are
+translated twice:
+
+1. The first translation records the register cache (mapping and dirty
+   slots, GPRs and V registers) at each such back-edge (`LoopPlan`).
+2. The second translation starts by loading exactly those registers into
+   those slots, binds a loop head after the loads, and treats the slots as
+   dirty from the start. A back-edge whose cache has the same mapping (and
+   no dirty slot the plan lacks; checked at translation time, otherwise it
+   is an ordinary exit) jumps to the loop head with every register in
+   place, unless a signal is pending, in which case it writes the cache
+   back and leaves to the dispatcher.
+
+Only regions with a back-edge pay for the second translation. Because the
+loop no longer goes through the translation cache, a thread looping in a
+region keeps running that translation until it leaves the loop or a signal
+arrives, even if the region was invalidated meanwhile (code rewritten while
+another thread loops in it; no app seen doing this). `noloop` in
+`debug.berberis.lite_opts` turns loops off.
+
+(An earlier version of in-region loops, which reloaded the cache at every
+iteration, gained nothing and was removed while chasing the FGO crash it
+turned out not to cause; see device.md.)
+
+New test `tests/m3/loops.c`: loops with more live values than slots,
+`B.cond`/`CBZ`/`TBZ` back-edges, SIMD accumulators, and a loop that only ends
+when a timer signal handler sets a flag; identical to qemu.
+
+`cpu_bench` 0.074–0.079 s against native x86-64's 0.038 s on the same host
+(sort 0.034 → 0.027 s): **~2.0× native**.

@@ -30,6 +30,7 @@ struct LiteOptions {
   bool superblocks = true;
   bool host_flags = true;
   bool region_fp_guards = true;
+  bool region_loops = true;      // noloop: branches to the region start exit
   bool cb_superblocks = true;    // nocb: CBZ/CBNZ/TBZ/TBNZ end the region
 };
 const LiteOptions& GetLiteOptions();
@@ -43,7 +44,34 @@ class LiteTranslator {
 
   explicit LiteTranslator(MachineCode* machine_code) : as_(machine_code) {}
 
+  // The register cache's state at a point of the generated code (see
+  // "Register cache" below).
+  struct RegCache {
+    static constexpr int kSlots = 7;
+    int8_t guest[kSlots] = {-1, -1, -1, -1, -1, -1, -1};  // cached guest register, or -1
+    bool dirty[kSlots] = {};
+    static constexpr int kVSlots = 7;
+    int8_t vguest[kVSlots] = {-1, -1, -1, -1, -1, -1, -1};
+    bool vdirty[kVSlots] = {};
+  };
+
+  // Loops within a region (docs/jit.md): the cache at the branches back to
+  // the region start, recorded by a first translation; a second
+  // translation starts with exactly that cache loaded, so those branches
+  // can jump to the loop head keeping every register in place.
+  struct LoopPlan {
+    bool has_backedge = false;
+    bool conflict = false;  // back-edges disagree on the mapping
+    RegCache head;
+  };
+
   // ---- Region driver interface ----
+
+  // Once, before the first instruction. With a plan, the region starts by
+  // loading the plan's registers and branches back to the start keep them.
+  void BeginRegion(GuestAddr start, const LoopPlan* plan);
+  // What this translation saw at branches back to the region start.
+  const LoopPlan& recorded_loop_plan() const { return recorded_plan_; }
 
   void StartInsn(GuestAddr pc);
   // False if the last instruction has no template; then no code was emitted
@@ -170,14 +198,6 @@ class LiteTranslator {
   // flush them like the GPRs). Templates reach V registers' memory only
   // through VMem, which first evicts the register; LoadV/StoreV are the
   // cached whole-register accesses.
-  struct RegCache {
-    static constexpr int kSlots = 7;
-    int8_t guest[kSlots] = {-1, -1, -1, -1, -1, -1, -1};  // cached guest register, or -1
-    bool dirty[kSlots] = {};
-    static constexpr int kVSlots = 7;
-    int8_t vguest[kVSlots] = {-1, -1, -1, -1, -1, -1, -1};
-    bool vdirty[kVSlots] = {};
-  };
   static Assembler::XMMRegister VCacheReg(int slot);
   int VCacheSlot(uint8_t reg, bool load);
   // Vn's 128 bits into dst / from src, through the cache.
@@ -239,6 +259,10 @@ class LiteTranslator {
   void EmitExitTo(GuestAddr target, const RegCache& cache);
 
   Assembler as_;
+  GuestAddr region_start_ = 0;
+  const LoopPlan* plan_ = nullptr;
+  Assembler::Label* loop_head_ = nullptr;
+  LoopPlan recorded_plan_;
   bool flags_in_host_ = false;   // host flags hold NZCV at this point
   // Checked at run time since the region start or the last interpreter call
   // (EmitFpGuards, EmitFpcrGuard).
