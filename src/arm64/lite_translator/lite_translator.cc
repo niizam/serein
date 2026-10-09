@@ -102,6 +102,7 @@ const LiteOptions& GetLiteOptions() {
 void LiteTranslator::BeginRegion(GuestAddr start, const LoopPlan* plan) {
   region_start_ = start;
   plan_ = plan;
+  SetTbiIndex();
   if (plan != nullptr) {
     EmitCacheReload(plan->head);
     cache_ = plan->head;
@@ -173,6 +174,7 @@ void LiteTranslator::CallInterpreter(const Args& args) {
   bool (*helper)(ThreadState*, const Args&) = &ExecuteDecoded<Args>;
   as_.Call(reinterpret_cast<const void*>(helper));
   as_.Movq(State(offsetof(ThreadState, residence)), kInsideGeneratedCode);
+  SetTbiIndex();
   as_.Testb(as_.rax, as_.rax);
   Assembler::Label* raised = as_.MakeLabel();
   as_.Jcc(Condition::kNotZero, *raised);
@@ -1164,6 +1166,7 @@ void LiteTranslator::Svc(const ExceptionArgs&) {
   as_.Movq(as_.rdi, as_.rbp);
   as_.Call(reinterpret_cast<const void*>(&RunGuestSyscall));
   as_.Movq(State(offsetof(ThreadState, residence)), kInsideGeneratedCode);
+  SetTbiIndex();
   as_.Movq(as_.rdx, State(offsetof(ThreadState, cpu.insn_addr)));
   as_.Movq(as_.rcx, static_cast<int64_t>(pc_));
   as_.Cmpq(as_.rdx, as_.rcx);
@@ -1236,13 +1239,30 @@ void LiteTranslator::SystemRegister(const SystemRegisterArgs& args) {
 // ---- Memory ----
 
 void LiteTranslator::ApplyTbi(Register addr) {
+  LoadTbiAddress(addr, addr);
+}
+
+void LiteTranslator::LoadTbiAddress(Register dst, Register src) {
   // EL0 Top Byte Ignore: bits 63:56 don't take part in addressing.
   // Addresses at or above 2^47 are non-canonical on the host: the access
   // raises a #GP without an address, which the host signal handler turns
   // into a request to interpret the instruction at its recovery point
   // (LeaveAtRecovery), so the interpreter raises Linux's SEGV_MAPERR.
-  as_.Shlq(addr, int8_t{8});
-  as_.Shrq(addr, int8_t{8});
+  if (host_platform::kHasBMI2) {
+    as_.Bzhiq(dst, src, as_.r10);  // r10 = 56 (SetTbiIndex)
+    return;
+  }
+  if (dst != src) {
+    as_.Movq(dst, src);
+  }
+  as_.Shlq(dst, int8_t{8});
+  as_.Shrq(dst, int8_t{8});
+}
+
+void LiteTranslator::SetTbiIndex() {
+  if (host_platform::kHasBMI2) {
+    as_.Movl(as_.r10, 56);
+  }
 }
 
 void LiteTranslator::RecoveryPoint() {
@@ -1268,6 +1288,7 @@ void LiteTranslator::EmitRecoveryCode() {
     bool (*helper)(ThreadState*, const SimdArgs&) = &ExecuteDecoded<SimdArgs>;
     as_.Call(reinterpret_cast<const void*>(helper));
     as_.Movq(State(offsetof(ThreadState, residence)), kInsideGeneratedCode);
+    SetTbiIndex();
     as_.Testb(as_.rax, as_.rax);
     Assembler::Label* raised = as_.MakeLabel();
     as_.Jcc(Condition::kNotZero, *raised);
@@ -1456,11 +1477,13 @@ void LiteTranslator::LoadStoreImm(const LoadStoreImmArgs& args) {
   auto offset = static_cast<int32_t>(args.offset);
   if (args.mode != IndexMode::kPostIndex && offset) {
     as_.Leaq(as_.rdx, {.base = base, .disp = offset});
+    if (args.rn != kRegSP) {  // SP is never tagged (docs/jit.md)
+      ApplyTbi(as_.rdx);
+    }
+  } else if (args.rn != kRegSP) {
+    LoadTbiAddress(as_.rdx, base);
   } else {
     as_.Movq(as_.rdx, base);
-  }
-  if (args.rn != kRegSP) {  // SP is never tagged (docs/jit.md)
-    ApplyTbi(as_.rdx);
   }
   if (args.mode != IndexMode::kOffset && args.rt == args.rn && base != as_.rcx) {
     // A load into the base register (CONSTRAINED UNPREDICTABLE): as the

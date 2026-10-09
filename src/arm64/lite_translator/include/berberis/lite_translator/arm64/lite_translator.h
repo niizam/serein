@@ -191,6 +191,8 @@ class LiteTranslator {
   void FinishWrite(uint8_t reg, Register value, bool sf);
 
   // ---- Register cache (docs/jit.md, "Register cache") ----
+  // Host registers: rbp ThreadState; r10 = 56 for TBI (SetTbiIndex, never
+  // scratch); rax, rcx, rdx, r8, r9, r11 and xmm0-xmm8 scratch.
   // Guest X registers and SP in host registers rbx, r12-r15 (callee-saved:
   // saved by berberis_RunGeneratedCode) and rsi, rdi (caller-saved: helper
   // calls write back first and reload or forget the cache after), first
@@ -241,7 +243,12 @@ class LiteTranslator {
   void EmitAddSub(bool sf, bool sub, bool set_flags, Register dst, Register src);
 
   // Memory: `addr` gets Top Byte Ignore applied; each access is a recovery point.
+  // Top Byte Ignore: clears bits 63:56 of addr, or of src into dst. With
+  // BMI2 a single BZHI against r10, which holds 56 throughout region code
+  // (SetTbiIndex: at region entry and after each call that returns).
   void ApplyTbi(Register addr);
+  void LoadTbiAddress(Register dst, Register src);
+  void SetTbiIndex();
   // rdx = the address in Xn (TBI applied) of an atomic access of `size`
   // bytes; misaligned addresses run the instruction in the interpreter,
   // which raises SIGBUS (lite_translator_atomic.cc).

@@ -552,3 +552,10 @@ This saves three instructions per memory access and no longer clobbers host
 flags on the address path. `cpu_bench` 0.071 → 0.068–0.070 s; sort 0.025 →
 0.023 s. Test: `faults` section `noncanonical` (load, store, SIMD load at
 2^50, a 0xb4-tagged address and 2^55+8; not in the qemu oracle list).
+
+Then the strip itself became one instruction: `BZHI dst, src, r10`, with
+r10 pinned to 56 (set at region entry and after every helper call that
+returns into region code). That replaces `mov; shl 8; shr 8`, or `shl; shr`
+after a `LEA`. Without BMI2 the shifts remain. The LD4 single-structure
+template used r10 as its fourth scratch and now uses r11. `cpu_bench`
+0.065–0.067 s (native 0.038–0.040 s, about 1.7x); sort 0.021 s.

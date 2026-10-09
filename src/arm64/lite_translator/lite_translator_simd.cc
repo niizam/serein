@@ -575,9 +575,8 @@ bool LiteTranslator::TrySimdStruct(const SimdStructArgs& args) {
       return false;
     }
     LoadReg(as_.rcx, args.rn, true);
-    as_.Movq(as_.rdx, as_.rcx);
-    ApplyTbi(as_.rdx);
-    const LiteTranslator::Register gpr[4] = {as_.rax, as_.r8, as_.r9, as_.r10};
+    LoadTbiAddress(as_.rdx, as_.rcx);
+    const LiteTranslator::Register gpr[4] = {as_.rax, as_.r8, as_.r9, as_.r11};  // not r10 (TBI)
     for (int s = 0; s < args.selem; s++) {
       Operand mem{.base = as_.rdx, .disp = s * ebytes};
       uint8_t vt = static_cast<uint8_t>((args.rt + s) % 32);
@@ -648,8 +647,7 @@ bool LiteTranslator::TrySimdStruct(const SimdStructArgs& args) {
       return false;
     }
     LoadReg(as_.rcx, args.rn, true);
-    as_.Movq(as_.rdx, as_.rcx);
-    ApplyTbi(as_.rdx);
+    LoadTbiAddress(as_.rdx, as_.rcx);
     Operand mem{.base = as_.rdx};
     RecoveryPoint();
     switch (ebytes) {
@@ -688,8 +686,7 @@ bool LiteTranslator::TrySimdStruct(const SimdStructArgs& args) {
       return false;
     }
     LoadReg(as_.rcx, args.rn, true);
-    as_.Movq(as_.rdx, as_.rcx);
-    ApplyTbi(as_.rdx);
+    LoadTbiAddress(as_.rdx, as_.rcx);
     if (args.load) {
       // All loads before any register write: a fault leaves them unchanged.
       for (int i = 0; i < args.rpt; i++) {
@@ -770,8 +767,7 @@ bool LiteTranslator::TrySimdStruct(const SimdStructArgs& args) {
       }
     }
     LoadReg(as_.rcx, args.rn, true);
-    as_.Movq(as_.rdx, as_.rcx);
-    ApplyTbi(as_.rdx);
+    LoadTbiAddress(as_.rdx, as_.rcx);
     as_.Movq(as_.r11, reinterpret_cast<int64_t>(masks));
     auto mask = [&](int s, int j) {
       return Operand{.base = as_.r11, .disp = (s * chunks + j) * 16};
