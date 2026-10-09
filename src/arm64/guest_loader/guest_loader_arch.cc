@@ -16,7 +16,7 @@
 
 #include "berberis/base/bit_util.h"
 #include "berberis/guest_state/guest_addr.h"
-#include "berberis/kernel_api/arm64/proc_emulation.h"  // SetGuestAuxv
+#include "berberis/kernel_api/arm64/proc_emulation.h"  // SetGuest{Auxv,LinkerPath}
 #include "berberis/kernel_api/exec_emulation.h"  // DemangleGuestEnvp
 #include "berberis/runtime_primitives/arm64/hwcap.h"
 
@@ -65,6 +65,7 @@ GuestAddr InitKernelArgs(GuestAddr guest_sp,
   };
 
   SetGuestAuxv(auxv, sizeof(auxv));  // for /proc/self/auxv
+  SetGuestLinkerPath(kPtInterpPath);  // for /proc/self/maps and the linker's file
 
   size_t envp_count = 0;  // environment variables + nullptr
   while (envp[envp_count++] != nullptr) {

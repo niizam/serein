@@ -83,12 +83,14 @@ with ARM64 libraries starts.
 [`tests/device/jni_test`](../tests/device/jni_test): an APK whose only
 native library is `arm64-v8a` (built without Gradle by `build.sh`: NDK,
 `javac`, `d8`, `aapt2`, `apksigner`); `run.sh` installs and runs it and
-prints the checks. Status (2026-10-09, Android 11 emulator): **7/7 pass**:
+prints the checks. Status (2026-10-09, Android 11 emulator): **8/8 pass**:
 `RegisterNatives` from `JNI_OnLoad`, a `Java_`-named method found through the
 bridge, strings and arrays, FP math, calls back into Java, 8 native threads
 attaching to the VM, and native-only checks (malloc, C++ containers and
 exceptions, `setjmp`/`longjmp`, a guest signal handler, syscalls, and a
-host function's narrow result filling `x0`).
+host function's narrow result filling `x0`, linker namespaces (a public
+library loads, a private one doesn't), and the linker as introspecting code
+sees it).
 
 Found on the way: ART before Android 14 registers `RegisterNatives` function
 pointers as they are (newer ART asks the bridge, callback v8), so our copy of
@@ -107,6 +109,26 @@ ahead of upstream's on the include path) zero-extends narrow integer results
 into the whole register, for the libc/EGL/... proxies and JNI alike. Tests:
 `NarrowResult.*` in `arm64_guest_abi`, and `narrow-return` in the JNI app.
 The image's own bridge fails that check.
+
+**The dynamic linker as guest code sees it** (2026-10-09). Inline-hook
+engines (xDL, ShadowHook) take the linker's path from `dl_iterate_phdr` and
+reopen the file to read its symbols; anti-tamper and device-ID SDKs find the
+linker's base by its canonical path in `/proc/self/maps`. Before the fix, on
+the AVD:
+
+```
+phdr /system/bin/linker64 x86_64            (a symlink to the host linker)
+maps /system/bin/arm64/linker64 aarch64     (the guest linker)
+maps /apex/com.android.runtime/bin/linker64 x86_64
+```
+
+Now (`proc_emulation_arm64.cc`, enabled by the guest loader's
+`SetGuestLinkerPath`): a read-only guest open of the host linker (any path
+naming that file) opens the guest linker, and the guest's `/proc/self/maps`
+(also `/proc/<pid>/maps`) is a snapshot in which the host linker's lines are
+left out and the guest linker's carry the canonical path. Every path then
+leads to the AArch64 linker. The JNI app's `linker` check covers it; tests
+`GuestMaps.*` in `arm64_kernel_api`.
 
 ## Real app: Fate/Grand Order (Unity 6, IL2CPP, arm64-only)
 

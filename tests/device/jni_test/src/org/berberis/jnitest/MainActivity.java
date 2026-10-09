@@ -21,6 +21,7 @@ public class MainActivity extends Activity {
   static native long sumArray(int[] values);
   static native int callBack(MainActivity activity);
   static native String runNativeChecks();
+  static native String linkerInfo();
   static native int threadSum(int threads);
 
   int javaCallback(int x) { return x * 3 + 1; }
@@ -48,6 +49,11 @@ public class MainActivity extends Activity {
       check("threadSum", threadSum(8) == 8 * 1000, "" + threadSum(8));
       String r = runNativeChecks();
       check("nativeChecks", r.isEmpty(), r);
+      // Code that introspects the linker must find an AArch64 ELF wherever it
+      // looks: dl_iterate_phdr's path, and the linker's path in /proc/self/maps.
+      String l = linkerInfo();
+      check("linker", !l.contains("x86_64") && !l.contains("errno")
+          && l.contains("maps /apex/com.android.runtime/bin/linker64 aarch64"), l);
     } catch (Throwable t) {
       check("exception", false, t.toString());
     }

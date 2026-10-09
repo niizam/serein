@@ -179,7 +179,8 @@ target_link_libraries(bb_program_runner_arm64 PRIVATE
   bb_runtime_arm64 bp_libberberis_tinyloader bp_libberberis_guest_state_arm64 bp_libberberis_base)
 
 if(NOT ANDROID)  # host tests
-add_executable(bb_arm64_kernel_api_tests kernel_api/syscall_emulation_test.cc)
+add_executable(bb_arm64_kernel_api_tests kernel_api/syscall_emulation_test.cc
+  kernel_api/proc_emulation_test.cc)
 target_link_libraries(bb_arm64_kernel_api_tests PRIVATE bb_kernel_api_arm64 bb_runtime_arm64 GTest::gtest_main)
 add_test(NAME arm64_kernel_api COMMAND bb_arm64_kernel_api_tests)
 endif()

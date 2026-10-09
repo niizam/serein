@@ -1,5 +1,9 @@
 // Native half of the ARM64 NativeBridge test app (arm64-v8a only).
 #include <dirent.h>
+#include <dlfcn.h>
+#include <elf.h>
+#include <fcntl.h>
+#include <link.h>
 #include <stdio.h>
 #include <errno.h>
 #include <jni.h>
@@ -153,7 +157,64 @@ jstring RunNativeChecks(JNIEnv* env, jclass) {
     snprintf(buf, sizeof(buf), "%#lx", x0);
     err += std::string("narrow-return(") + buf + ");";
   }
+  // Linker namespaces (targetSdk 30, so isolated): public libraries load,
+  // other system libraries don't.
+  if (void* h = dlopen("libandroid.so", RTLD_NOW)) {
+    dlclose(h);
+  } else {
+    err += "dlopen-public;";
+  }
+  if (void* h = dlopen("libutils.so", RTLD_NOW)) {
+    dlclose(h);
+    err += "dlopen-private;";
+  }
   return env->NewStringUTF(err.c_str());
+}
+
+// ELF machine of a file: "aarch64", "x86_64", or the number.
+std::string ElfMachine(const char* path) {
+  int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return "open-errno-" + std::to_string(errno);
+  Elf64_Ehdr ehdr{};
+  ssize_t n = read(fd, &ehdr, sizeof(ehdr));
+  close(fd);
+  if (n != sizeof(ehdr)) return "short-read";
+  if (ehdr.e_machine == EM_AARCH64) return "aarch64";
+  if (ehdr.e_machine == EM_X86_64) return "x86_64";
+  return std::to_string(ehdr.e_machine);
+}
+
+// How the dynamic linker looks to code that introspects it (inline-hook
+// engines, anti-tamper SDKs; docs/apps.md): each path and its ELF machine.
+jstring LinkerInfo(JNIEnv* env, jclass) {
+  std::string info;
+  dl_iterate_phdr(
+      [](dl_phdr_info* i, size_t, void* data) {
+        if (i->dlpi_name && strstr(i->dlpi_name, "linker")) {
+          auto* out = static_cast<std::string*>(data);
+          char base[32];
+          snprintf(base, sizeof(base), "%#lx", static_cast<unsigned long>(i->dlpi_addr));
+          *out += std::string("phdr ") + i->dlpi_name + " " + base + " " + ElfMachine(i->dlpi_name) +
+                  "; ";
+        }
+        return 0;
+      },
+      &info);
+  if (FILE* f = fopen("/proc/self/maps", "re")) {
+    char line[512];
+    std::string last;
+    while (fgets(line, sizeof(line), f)) {
+      const char* path = strchr(line, '/');
+      if (!path || !strstr(path, "linker64")) continue;
+      std::string p(path);
+      while (!p.empty() && (p.back() == '\n' || p.back() == ' ')) p.pop_back();
+      if (p == last) continue;
+      last = p;
+      info += "maps " + p + " " + ElfMachine(p.c_str()) + "; ";
+    }
+    fclose(f);
+  }
+  return env->NewStringUTF(info.c_str());
 }
 
 // The Boehm GC thread-stop protocol (pthread_stop_world.c, used by
@@ -260,6 +321,7 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
       {"fpMath", "(D)D", reinterpret_cast<void*>(FpMath)},
       {"sumArray", "([I)J", reinterpret_cast<void*>(SumArray)},
       {"runNativeChecks", "()Ljava/lang/String;", reinterpret_cast<void*>(RunNativeChecks)},
+      {"linkerInfo", "()Ljava/lang/String;", reinterpret_cast<void*>(LinkerInfo)},
       {"threadSum", "(I)I", reinterpret_cast<void*>(ThreadSum)},
   };
   if (env->RegisterNatives(cls, kMethods, sizeof(kMethods) / sizeof(kMethods[0])) != 0) {
