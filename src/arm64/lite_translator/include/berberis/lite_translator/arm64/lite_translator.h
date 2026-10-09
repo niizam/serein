@@ -144,11 +144,26 @@ class LiteTranslator {
   // come first served within a region. ThreadState is brought up to date
   // (dirty slots written back) wherever something else may read it: region
   // exits, helper calls, recovery and slow paths.
+  // V registers likewise live in xmm9-xmm15 (caller-saved, so helper calls
+  // flush them like the GPRs). Templates reach V registers' memory only
+  // through VMem, which first evicts the register; LoadV/StoreV are the
+  // cached whole-register accesses.
   struct RegCache {
     static constexpr int kSlots = 5;
     int8_t guest[kSlots] = {-1, -1, -1, -1, -1};  // cached guest register, or -1
     bool dirty[kSlots] = {};
+    static constexpr int kVSlots = 7;
+    int8_t vguest[kVSlots] = {-1, -1, -1, -1, -1, -1, -1};
+    bool vdirty[kVSlots] = {};
   };
+  static Assembler::XMMRegister VCacheReg(int slot);
+  int VCacheSlot(uint8_t reg, bool load);
+  // Vn's 128 bits into dst / from src, through the cache.
+  void LoadV(Assembler::XMMRegister dst, uint8_t reg);
+  void StoreV(uint8_t reg, Assembler::XMMRegister src);
+  // Vn's memory in ThreadState, after writing back and forgetting any
+  // cached copy (for partial or memory-operand accesses).
+  Operand VMem(uint8_t reg, int32_t byte_offset = 0);
   static Register CacheReg(int slot);
   // The slot holding guest register `reg`, allocating a free one (loading
   // the register if `load`); -1 if there is none.

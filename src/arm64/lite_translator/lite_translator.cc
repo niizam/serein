@@ -184,6 +184,11 @@ void LiteTranslator::EmitCacheWriteback(const RegCache& cache) {
       as_.Movq(State(reg == kRegSP ? kSpOffset : RegOffset(reg)), CacheReg(slot));
     }
   }
+  for (int slot = 0; slot < RegCache::kVSlots; slot++) {
+    if (cache.vguest[slot] >= 0 && cache.vdirty[slot]) {
+      as_.Movdqu(State(VRegOffset(static_cast<uint8_t>(cache.vguest[slot]))), VCacheReg(slot));
+    }
+  }
 }
 
 void LiteTranslator::EmitCacheReload(const RegCache& cache) {
@@ -193,6 +198,68 @@ void LiteTranslator::EmitCacheReload(const RegCache& cache) {
       as_.Movq(CacheReg(slot), State(reg == kRegSP ? kSpOffset : RegOffset(reg)));
     }
   }
+  for (int slot = 0; slot < RegCache::kVSlots; slot++) {
+    if (cache.vguest[slot] >= 0) {
+      as_.Movdqu(VCacheReg(slot), State(VRegOffset(static_cast<uint8_t>(cache.vguest[slot]))));
+    }
+  }
+}
+
+LiteTranslator::Assembler::XMMRegister LiteTranslator::VCacheReg(int slot) {
+  static constexpr Assembler::XMMRegister kRegs[RegCache::kVSlots] = {
+      Assembler::xmm9, Assembler::xmm10, Assembler::xmm11, Assembler::xmm12,
+      Assembler::xmm13, Assembler::xmm14, Assembler::xmm15};
+  return kRegs[slot];
+}
+
+int LiteTranslator::VCacheSlot(uint8_t reg, bool load) {
+  int free_slot = -1;
+  for (int slot = 0; slot < RegCache::kVSlots; slot++) {
+    if (cache_.vguest[slot] == reg) {
+      return slot;
+    }
+    if (cache_.vguest[slot] < 0 && free_slot < 0) {
+      free_slot = slot;
+    }
+  }
+  if (free_slot >= 0) {
+    cache_.vguest[free_slot] = static_cast<int8_t>(reg);
+    cache_.vdirty[free_slot] = false;
+    if (load) {
+      as_.Movdqu(VCacheReg(free_slot), State(VRegOffset(reg)));
+    }
+  }
+  return free_slot;
+}
+
+void LiteTranslator::LoadV(Assembler::XMMRegister dst, uint8_t reg) {
+  if (int slot = VCacheSlot(reg, /*load=*/true); slot >= 0) {
+    as_.Movdqa(dst, VCacheReg(slot));
+    return;
+  }
+  as_.Movdqu(dst, State(VRegOffset(reg)));
+}
+
+void LiteTranslator::StoreV(uint8_t reg, Assembler::XMMRegister src) {
+  if (int slot = VCacheSlot(reg, /*load=*/false); slot >= 0) {
+    as_.Movdqa(VCacheReg(slot), src);
+    cache_.vdirty[slot] = true;
+    return;
+  }
+  as_.Movdqu(State(VRegOffset(reg)), src);
+}
+
+Operand LiteTranslator::VMem(uint8_t reg, int32_t byte_offset) {
+  for (int slot = 0; slot < RegCache::kVSlots; slot++) {
+    if (cache_.vguest[slot] == reg) {
+      if (cache_.vdirty[slot]) {
+        as_.Movdqu(State(VRegOffset(reg)), VCacheReg(slot));
+      }
+      cache_.vguest[slot] = -1;
+      cache_.vdirty[slot] = false;
+    }
+  }
+  return State(VRegOffset(reg) + byte_offset);
 }
 
 void LiteTranslator::FlushRegCache() {
@@ -1024,7 +1091,7 @@ bool LiteTranslator::EmitMemAccess(MemOp op, uint8_t size_log2, uint8_t rt, Regi
       RecoveryPoint();
       if (size == 16) {
         as_.Movdqu(as_.xmm0, mem);
-        as_.Movdqu(State(VRegOffset(rt)), as_.xmm0);
+        StoreV(rt, as_.xmm0);
         return true;
       }
       switch (size) {
@@ -1041,17 +1108,18 @@ bool LiteTranslator::EmitMemAccess(MemOp op, uint8_t size_log2, uint8_t rt, Regi
           as_.Movq(as_.rax, mem);
           break;
       }
-      as_.Movq(State(VRegOffset(rt)), as_.rax);
-      as_.Movq(State(VRegOffset(rt) + 8), 0);
+      as_.Movq(as_.xmm0, as_.rax);  // zeroes the rest of the register
+      StoreV(rt, as_.xmm0);
       return true;
     case MemOp::kStoreFp:
       if (size == 16) {
-        as_.Movdqu(as_.xmm0, State(VRegOffset(rt)));
+        LoadV(as_.xmm0, rt);
         RecoveryPoint();
         as_.Movdqu(mem, as_.xmm0);
         return true;
       }
-      as_.Movq(as_.rax, State(VRegOffset(rt)));
+      LoadV(as_.xmm0, rt);
+      as_.Movq(as_.rax, as_.xmm0);
       RecoveryPoint();
       switch (size) {
         case 1:
@@ -1131,18 +1199,18 @@ void LiteTranslator::LoadStorePair(const LoadStorePairArgs& args) {
       as_.Movdqu(as_.xmm0, first);
       RecoveryPoint();
       as_.Movdqu(as_.xmm1, second);
-      as_.Movdqu(State(VRegOffset(args.rt)), as_.xmm0);
-      as_.Movdqu(State(VRegOffset(args.rt2)), as_.xmm1);
+      StoreV(args.rt, as_.xmm0);
+      StoreV(args.rt2, as_.xmm1);
     } else {
       RecoveryPoint();
       size == 8 ? as_.Movq(as_.rax, first) : as_.Movl(as_.rax, first);
       RecoveryPoint();
       size == 8 ? as_.Movq(as_.r8, second) : as_.Movl(as_.r8, second);
       if (args.fp) {
-        as_.Movq(State(VRegOffset(args.rt)), as_.rax);
-        as_.Movq(State(VRegOffset(args.rt) + 8), 0);
-        as_.Movq(State(VRegOffset(args.rt2)), as_.r8);
-        as_.Movq(State(VRegOffset(args.rt2) + 8), 0);
+        as_.Movq(as_.xmm0, as_.rax);  // zeroes the rest of the register
+        StoreV(args.rt, as_.xmm0);
+        as_.Movq(as_.xmm0, as_.r8);
+        StoreV(args.rt2, as_.xmm0);
       } else {
         if (args.sign_extend) {
           as_.Movsxlq(as_.rax, as_.rax);
@@ -1156,8 +1224,8 @@ void LiteTranslator::LoadStorePair(const LoadStorePairArgs& args) {
     if (host_platform::kHasAVX) {
       // One 32-byte store: all or nothing, and the fault address is the
       // first faulting byte, as for the interpreter.
-      as_.Vmovdqu(as_.xmm0, State(VRegOffset(args.rt)));
-      as_.Vmovdqu(as_.xmm1, State(VRegOffset(args.rt2)));
+      LoadV(as_.xmm0, args.rt);
+      LoadV(as_.xmm1, args.rt2);
       as_.Vinsertf128(as_.ymm0, as_.ymm0, as_.xmm1, int8_t{1});
       RecoveryPoint();
       as_.Vmovdqu(first, as_.ymm0);
@@ -1165,8 +1233,8 @@ void LiteTranslator::LoadStorePair(const LoadStorePairArgs& args) {
     } else {
       // Lower half first (the right fault address unless only the upper
       // half faults, which then leaves the lower half written).
-      as_.Movdqu(as_.xmm0, State(VRegOffset(args.rt)));
-      as_.Movdqu(as_.xmm1, State(VRegOffset(args.rt2)));
+      LoadV(as_.xmm0, args.rt);
+      LoadV(as_.xmm1, args.rt2);
       RecoveryPoint();
       as_.Movdqu(first, as_.xmm0);
       RecoveryPoint();
@@ -1175,8 +1243,10 @@ void LiteTranslator::LoadStorePair(const LoadStorePairArgs& args) {
   } else {
     // One host store for the whole pair: all of it or nothing is written.
     if (args.fp) {
-      as_.Movq(as_.rax, State(VRegOffset(args.rt)));
-      as_.Movq(as_.r8, State(VRegOffset(args.rt2)));
+      LoadV(as_.xmm0, args.rt);
+      as_.Movq(as_.rax, as_.xmm0);
+      LoadV(as_.xmm0, args.rt2);
+      as_.Movq(as_.r8, as_.xmm0);
     } else {
       LoadReg(as_.rax, args.rt, true);
       LoadReg(as_.r8, args.rt2, true);

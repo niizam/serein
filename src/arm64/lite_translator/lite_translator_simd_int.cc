@@ -21,10 +21,6 @@ using Assembler = LiteTranslator::Assembler;
 using Operand = LiteTranslator::Operand;
 using XMMRegister = Assembler::XMMRegister;
 
-Operand VReg(uint8_t reg, int32_t byte_offset = 0) {
-  return {.base = Assembler::rbp,
-          .disp = static_cast<int32_t>(offsetof(ThreadState, cpu.v) + reg * 16 + byte_offset)};
-}
 
 // Where each result byte comes from: a byte of Vn, Vm or Vd, or zero.
 enum Source : uint8_t { kN, kM, kD, kZero };
@@ -156,7 +152,7 @@ bool LiteTranslator::TrySimdPermute(const SimdArgs& args) {
     }
     uint8_t vreg = reg == kN ? args.rn : reg == kM ? args.rm : args.rd;
     XMMRegister x = first ? as_.xmm0 : as_.xmm1;
-    as_.Movdqu(x, VReg(vreg));
+    LoadV(x, vreg);
     as_.Movq(as_.rax, reinterpret_cast<int64_t>(NewMask(*map, reg)));
     as_.Pshufb(x, {.base = as_.rax});
     if (!first) {
@@ -167,7 +163,7 @@ bool LiteTranslator::TrySimdPermute(const SimdArgs& args) {
   if (first) {  // no source: all zero
     as_.Pxor(as_.xmm0, as_.xmm0);
   }
-  as_.Movdqu(VReg(args.rd), as_.xmm0);
+  StoreV(args.rd, as_.xmm0);
   return true;
 }
 
@@ -223,8 +219,8 @@ bool LiteTranslator::TrySimdIntLane(const SimdArgs& args) {
   }
   XMMRegister n = as_.xmm0, m = as_.xmm1, t = as_.xmm2;
   auto load_nm = [&] {
-    as_.Movdqu(n, VReg(args.rn));
-    as_.Movdqu(m, VReg(args.rm));
+    LoadV(n, args.rn);
+    LoadV(m, args.rm);
   };
   switch (args.op) {
     case VecOp::kSmax:
@@ -288,7 +284,7 @@ bool LiteTranslator::TrySimdIntLane(const SimdArgs& args) {
     case VecOp::kCmge0:
     case VecOp::kCmle0:
     case VecOp::kCmlt0: {
-      as_.Movdqu(n, VReg(args.rn));
+      LoadV(n, args.rn);
       as_.Pxor(m, m);
       bool invert = false;
       switch (args.op) {
@@ -326,7 +322,7 @@ bool LiteTranslator::TrySimdIntLane(const SimdArgs& args) {
       if (size == 0 || (args.op == VecOp::kSshr && size == 3)) {
         return false;
       }
-      as_.Movdqu(n, VReg(args.rn));
+      LoadV(n, args.rn);
       auto sh = static_cast<int8_t>(args.imm);
       switch (args.op) {
         case VecOp::kUshr:
@@ -349,7 +345,7 @@ bool LiteTranslator::TrySimdIntLane(const SimdArgs& args) {
       size == 1 ? as_.Pmullw(n, m) : as_.Pmulld(n, m);
       break;
     case VecOp::kNot:
-      as_.Movdqu(n, VReg(args.rn));
+      LoadV(n, args.rn);
       Ones(as_, t);
       as_.Pxor(n, t);
       break;
@@ -363,7 +359,7 @@ bool LiteTranslator::TrySimdIntLane(const SimdArgs& args) {
     case VecOp::kBit:  // d ^ ((d ^ n) & m)
     case VecOp::kBif:  // d ^ ((d ^ n) & ~m)
       load_nm();
-      as_.Movdqu(t, VReg(args.rd));
+      LoadV(t, args.rd);
       if (args.op == VecOp::kBsl) {
         as_.Pxor(n, m);
         as_.Pand(n, t);
@@ -384,7 +380,7 @@ bool LiteTranslator::TrySimdIntLane(const SimdArgs& args) {
       if (size == 3 && args.op == VecOp::kAbs) {
         return false;
       }
-      as_.Movdqu(m, VReg(args.rn));
+      LoadV(m, args.rn);
       as_.Pxor(n, n);
       size == 0   ? as_.Psubb(n, m)
       : size == 1 ? as_.Psubw(n, m)
@@ -460,7 +456,7 @@ bool LiteTranslator::TrySimdWiden(const SimdArgs& args) {
   }
   const int32_t half = args.q ? 8 : 0;  // the "2" forms use the upper half
   auto widen = [&](XMMRegister x, uint8_t vreg) {
-    Operand src = VReg(vreg, half);
+    Operand src = VMem(vreg, half);
     if (is_signed) {
       size == 0 ? as_.Pmovsxbw(x, src) : size == 1 ? as_.Pmovsxwd(x, src) : as_.Pmovsxdq(x, src);
     } else {
@@ -482,17 +478,17 @@ bool LiteTranslator::TrySimdWiden(const SimdArgs& args) {
       if (sh) {
         size == 0 ? as_.Psllw(n, sh) : size == 1 ? as_.Pslld(n, sh) : as_.Psllq(n, sh);
       }
-      as_.Movdqu(VReg(args.rd), n);
+      StoreV(args.rd, n);
       return true;
     }
     case VecOp::kSaddw:
     case VecOp::kUaddw:
     case VecOp::kSsubw:
     case VecOp::kUsubw:
-      as_.Movdqu(n, VReg(args.rn));
+      LoadV(n, args.rn);
       widen(m, args.rm);
       (args.op == VecOp::kSaddw || args.op == VecOp::kUaddw) ? add(n, m) : sub(n, m);
-      as_.Movdqu(VReg(args.rd), n);
+      StoreV(args.rd, n);
       return true;
     default:
       break;
@@ -507,15 +503,15 @@ bool LiteTranslator::TrySimdWiden(const SimdArgs& args) {
     sub(n, m);
   }
   if (args.op == VecOp::kSmlal || args.op == VecOp::kUmlal) {
-    as_.Movdqu(d, VReg(args.rd));
+    LoadV(d, args.rd);
     add(d, n);
     n = d;
   } else if (args.op == VecOp::kSmlsl || args.op == VecOp::kUmlsl) {
-    as_.Movdqu(d, VReg(args.rd));
+    LoadV(d, args.rd);
     sub(d, n);
     n = d;
   }
-  as_.Movdqu(VReg(args.rd), n);
+  StoreV(args.rd, n);
   return true;
 }
 

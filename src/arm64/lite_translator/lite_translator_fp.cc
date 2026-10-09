@@ -24,9 +24,6 @@ Operand State(int32_t offset) {
   return {.base = Assembler::rbp, .disp = offset};
 }
 
-Operand VReg(uint8_t reg, int32_t byte_offset = 0) {
-  return State(static_cast<int32_t>(offsetof(ThreadState, cpu.v) + reg * 16 + byte_offset));
-}
 
 constexpr int32_t kFpcrOffset = offsetof(ThreadState, cpu.cached_fpcr);
 constexpr int32_t kFlagsOffset = offsetof(ThreadState, cpu.flags);
@@ -71,8 +68,8 @@ bool LiteTranslator::TrySimdFpMisc(const SimdArgs& args) {
       unsigned lanes = args.scalar ? 1 : dbl ? 2 : (args.q ? 4 : 2);
       Assembler::Label* slow;
       Assembler::Label* resume = EmitFpcrGuard(args, &slow);
-      as_.Movdqu(as_.xmm0, VReg(args.rn));
-      as_.Movdqu(as_.xmm1, VReg(args.rm));
+      LoadV(as_.xmm0, args.rn);
+      LoadV(as_.xmm1, args.rm);
       as_.Movdqa(as_.xmm2, as_.xmm0);
       as_.Movdqa(as_.xmm3, as_.xmm1);
       if (dbl) {
@@ -104,11 +101,11 @@ bool LiteTranslator::TrySimdFpMisc(const SimdArgs& args) {
       // for signalling NaNs or FCMPE) takes the slow path.
       Assembler::Label* slow;
       Assembler::Label* resume = EmitFpcrGuard(args, &slow);
-      dbl ? as_.Movsd(as_.xmm0, VReg(args.rn)) : as_.Movss(as_.xmm0, VReg(args.rn));
+      LoadV(as_.xmm0, args.rn);  // only lane 0 is compared
       if (args.imm & 2) {
         as_.Xorps(as_.xmm1, as_.xmm1);
       } else {
-        dbl ? as_.Movsd(as_.xmm1, VReg(args.rm)) : as_.Movss(as_.xmm1, VReg(args.rm));
+        LoadV(as_.xmm1, args.rm);
       }
       dbl ? as_.Ucomisd(as_.xmm0, as_.xmm1) : as_.Ucomiss(as_.xmm0, as_.xmm1);
       as_.Jcc(Condition::kParityEven, *slow);  // PF = 1: unordered
@@ -133,12 +130,12 @@ bool LiteTranslator::TrySimdFpMisc(const SimdArgs& args) {
       if (cond == Cond::kAL || cond == Cond::kNV) {
         return false;
       }
-      dbl ? as_.Movq(as_.rcx, VReg(args.rn)) : as_.Movl(as_.rcx, VReg(args.rn));
-      dbl ? as_.Movq(as_.rdx, VReg(args.rm)) : as_.Movl(as_.rdx, VReg(args.rm));
+      dbl ? as_.Movq(as_.rcx, VMem(args.rn)) : as_.Movl(as_.rcx, VMem(args.rn));
+      dbl ? as_.Movq(as_.rdx, VMem(args.rm)) : as_.Movl(as_.rdx, VMem(args.rm));
       Condition holds = LoadFlagsForCond(cond);
       as_.Cmovq(static_cast<Condition>(static_cast<int>(holds) ^ 1), as_.rcx, as_.rdx);
-      as_.Movq(VReg(args.rd), as_.rcx);
-      as_.Movq(VReg(args.rd, 8), 0);
+      as_.Movq(VMem(args.rd), as_.rcx);
+      as_.Movq(VMem(args.rd, 8), 0);
       return true;
     }
     case VecOp::kFcvtToGeneral: {
@@ -170,7 +167,7 @@ bool LiteTranslator::TrySimdFpMisc(const SimdArgs& args) {
       const bool sf = args.imm2 & kFpInt64;
       Assembler::Label* slow;
       Assembler::Label* resume = EmitFpGuards(args, &slow);
-      dbl ? as_.Movsd(as_.xmm0, VReg(args.rn)) : as_.Movss(as_.xmm0, VReg(args.rn));
+      LoadV(as_.xmm0, args.rn);  // lane 0 is converted
       if (round_mode >= 0) {
         dbl ? as_.Roundsd(as_.xmm0, as_.xmm0, round_mode)
             : as_.Roundss(as_.xmm0, as_.xmm0, round_mode);
@@ -201,7 +198,8 @@ bool LiteTranslator::TrySimdFpMisc(const SimdArgs& args) {
       unsigned lanes = args.q ? 4 : 2;
       Assembler::Label* slow;
       Assembler::Label* resume = EmitFpGuards(args, &slow);
-      as_.Cvttps2dq(as_.xmm0, VReg(args.rn));
+      LoadV(as_.xmm0, args.rn);
+      as_.Cvttps2dq(as_.xmm0, as_.xmm0);
       as_.Movl(as_.rax, static_cast<int32_t>(0x80000000));
       as_.Movd(as_.xmm1, as_.rax);
       as_.Pshufd(as_.xmm1, as_.xmm1, int8_t{0});

@@ -404,3 +404,17 @@ memory for every compare-and-branch, and full FP guards (including an
 `cpu_bench`: 0.138 → 0.108 s (lz+crc 0.027, sort 0.035, fp 0.046), 2.7×
 native x86-64. Validation: 29/29 host tests; every fuzzer class (seeds 1–2,
 10⁵ iterations) identical to qemu.
+
+### V registers in XMM registers (2026-10-09)
+
+The register cache also holds up to seven guest V registers in xmm9–xmm15
+(xmm8 stays a scratch register for the structure loads/stores). XMM
+registers are caller-saved, but the cache is already written back and
+emptied before every helper call. Templates reach a V register's memory
+only through `VMem`, which first writes back and forgets any cached copy,
+so partial-lane and memory-operand accesses stay correct without
+special-casing. The whole-register paths go through the cache: `LoadV` and
+`StoreV`, used by the FP arithmetic, integer SIMD, permute, compare and
+convert templates and by the FP/SIMD register loads and stores (scalar
+`LDR`/`STR`, pairs, `LDR`/`STR q`). `cpu_bench` fp 0.046 → 0.033 s, total
+0.095 s (2.4× native x86-64).
