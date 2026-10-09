@@ -14,7 +14,7 @@ relative (S/M/L/XL), not calendar estimates.
 | M5 | Device build + NativeBridge on Android 11 x86_64 | L | NDK build of `libberberis_arm64.so` + proxies installed; JNI test APK (`arm64-v8a` only) launches and passes | **done** on the Android 11 emulator (JNI test APK 7/7; a Unity 6 game runs) ([device.md](device.md)) |
 | M6 | Lite translator (JIT tier 1) | XL | Same test suites pass with the JIT on; `tests/bench/cpu_bench.c` within 4× of native x86-64 | **done** (2026-10-09): on by default; all host tests, fuzzer and JNI APK pass with it; cpu_bench 0.138 s = 3.5× native (interpreter 4.6 s); FGO title screen in ~64 s ([jit.md](jit.md)) |
 | M7 | Real-app compatibility pass | L | List of target apps/games runs; gaps triaged into issues | **in progress**: [apps.md](apps.md) (FGO plays; Epic Seven to login) |
-| M8 | ARM64 performance work (heavy optimizer, register caching, vdso, …) | XL | `cpu_bench` within 2× of native x86-64; game workloads profiled | todo |
+| M8 | ARM64 performance work (heavy optimizer, register caching, vdso, …) | XL | `cpu_bench` within 2× of native x86-64; game workloads profiled | **in progress** ([plan](#m8-plan-started-2026-10-09)) |
 | M9 | ARM32 guest (A32/T32, VFP/NEON) | XL | M2–M5 equivalents for `armeabi-v7a` | todo |
 | M10 | Android 12 (API 31/32) | M | JNI test APK and the M7 app list pass on an Android 12 x86_64 emulator image | maybe, after M9 |
 
@@ -151,6 +151,38 @@ matrix; identical checksums everywhere), 16-core WSL2 host:
 Carried over: the remaining proxies, our own guest userland for images
 without `native_bridge_support`, locks around fork, a reserved arena for
 runtime allocations.
+
+## M8 plan (started 2026-10-09)
+
+Exit criterion: `cpu_bench` within 2× of native x86-64 (now 3.5×), and FGO
+profiled again with the gains measured.
+
+**Baseline profile.** `simpleperf record -p <pid>` on the AVD (real GPU),
+40 s of FGO start-up, 148k samples:
+
+| Where | Share | Notes |
+|---|---|---|
+| Translated code (anonymous JIT memory) | 66% | quality of the lite templates: guest registers in memory, NZCV materialised every time, short regions |
+| serein runtime library | 17% | of which FP helpers ~22% (untemplated forms, slow-path guards), atomics/exclusives/acquire-release ~17% (all interpreter calls), the interpreter itself ~9% (regions beginning with an untranslatable instruction, e.g. after `DC ZVA` in memset), software AES ~1% |
+| Kernel | 16% | spinlock contention and cross-CPU IPIs (to investigate: TLB shootdowns from mprotect/munmap, futex) |
+| Host libraries | <1% | |
+
+**Steps**, each measured with `cpu_bench` and an FGO profile:
+
+1. Profiling aid: per-call-site counters for interpreter calls and
+   interpreted instructions (`debug.berberis.profile`), dumped to the log,
+   so fallbacks are ranked by what real apps execute.
+2. Remove the measured interpreter use: `DC ZVA` inside regions; atomics,
+   exclusives and acquire/release as host atomics (x86 is TSO: plain
+   loads/stores for LDAR/STLR); the hot untemplated FP forms and a cheaper
+   FP guard; AES/PMULL on AES-NI/PCLMUL; `SVC` inside regions.
+3. Code quality in the lite translator: guest registers cached in host
+   registers within a region (written back at exits, helper calls and
+   recovery points); NZCV computed only when live; regions that continue
+   past conditional branches (side exits).
+4. Kernel time: find what causes the lock contention and IPIs.
+5. Then decide on an optimizing tier (upstream's `heavy_optimizer` and
+   `backend/x86_64` are guest-independent) from what is left.
 
 ## Risks
 
