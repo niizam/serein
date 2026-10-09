@@ -6,9 +6,11 @@
 #include "berberis/base/checks.h"
 #include "berberis/code_gen_lib/code_gen_lib.h"
 #include "berberis/guest_state/guest_state.h"
+#include "berberis/guest_state/guest_state_opaque.h"  // kPendingSignalsPresent
 #include "berberis/interpreter/arm64/interpreter.h"  // InterpretInsn
 #include "berberis/kernel_api/run_guest_syscall.h"
 #include "berberis/runtime_primitives/arm64/profile.h"
+#include "berberis/runtime_primitives/runtime_library.h"  // kEntryExitGeneratedCode
 #include "berberis/runtime_primitives/platform.h"
 
 namespace berberis::arm64 {
@@ -44,14 +46,20 @@ constexpr uint16_t FlagsFromNzcv(uint8_t nzcv) {
                                ((nzcv & 1) ? CPUState::kFlagOverflow : 0));
 }
 
-constexpr uint16_t kFlagsMask = FlagsFromNzcv(0xf);
-
 }  // namespace
+
+void LiteTranslator::BeginRegion(GuestAddr start) {
+  region_start_ = start;
+  start_label_ = as_.MakeLabel();
+  as_.Bind(start_label_);
+}
 
 void LiteTranslator::StartInsn(GuestAddr pc) {
   pc_ = pc;
   success_ = true;
   insn_start_ = as_.pc();
+  flags_in_host_ = flags_set_here_;
+  flags_set_here_ = false;
 }
 
 void LiteTranslator::Fail() {
@@ -65,6 +73,8 @@ void LiteTranslator::CallInterpreter(const Args& args) {
   // The arguments live as long as the translation (never freed: a few bytes
   // per instruction, see docs/jit.md).
   const Args* stored = new Args(args);
+  FlushRegCache();  // the interpreter reads and writes ThreadState
+  fp_checked_ = fpcr_checked_ = false;  // it may write FPCR/FPSR
   CountForProfile(ProfileKind::kCall);
   as_.Movq(as_.rdi, static_cast<int64_t>(pc_));
   as_.Movq(State(offsetof(ThreadState, cpu.insn_addr)), as_.rdi);
@@ -109,20 +119,103 @@ void LiteTranslator::ExitRegion(GuestAddr pc) {
 }
 
 void LiteTranslator::ExitRegionTo(GuestAddr target) {
+  EmitExitTo(target, cache_);
+}
+
+void LiteTranslator::EmitExitTo(GuestAddr target, const RegCache& cache) {
+  EmitCacheWriteback(cache);
   if (target >> 48) {
     // Outside the translation cache's range: let the dispatcher deal with it.
     as_.Movq(as_.rax, static_cast<int64_t>(target));
     EmitExitGeneratedCode(&as_, as_.rax);
     return;
   }
+  if (target == region_start_ && start_label_) {
+    // A loop within the region: leave only if a signal is pending. The
+    // region start expects an empty register cache, which any state is.
+    as_.Movq(as_.rax, static_cast<int64_t>(target));
+    as_.Cmpb({.base = as_.rbp, .disp = offsetof(ThreadState, pending_signals_status)},
+             kPendingSignalsPresent);
+    as_.Jcc32(Condition::kEqual, kEntryExitGeneratedCode);
+    as_.Jmp(*start_label_);
+    return;
+  }
   EmitDirectDispatch(&as_, target, /*check_pending_signals=*/true);
+}
+
+void LiteTranslator::BranchOut(Condition cond, GuestAddr target) {
+  Assembler::Label* taken = as_.MakeLabel();
+  as_.Jcc(cond, *taken);
+  side_exits_.push_back({taken, target, cache_});
 }
 
 // ---- Registers ----
 
+LiteTranslator::Register LiteTranslator::CacheReg(int slot) {
+  static constexpr Register kRegs[RegCache::kSlots] = {
+      Assembler::rbx, Assembler::r12, Assembler::r13, Assembler::r14, Assembler::r15};
+  return kRegs[slot];
+}
+
+int LiteTranslator::CacheSlot(uint8_t reg, bool load) {
+  int free_slot = -1;
+  for (int slot = 0; slot < RegCache::kSlots; slot++) {
+    if (cache_.guest[slot] == reg) {
+      return slot;
+    }
+    if (cache_.guest[slot] < 0 && free_slot < 0) {
+      free_slot = slot;
+    }
+  }
+  if (free_slot >= 0) {
+    cache_.guest[free_slot] = static_cast<int8_t>(reg);
+    cache_.dirty[free_slot] = false;
+    if (load) {
+      as_.Movq(CacheReg(free_slot), State(reg == kRegSP ? kSpOffset : RegOffset(reg)));
+    }
+  }
+  return free_slot;
+}
+
+void LiteTranslator::EmitCacheWriteback(const RegCache& cache) {
+  for (int slot = 0; slot < RegCache::kSlots; slot++) {
+    if (cache.guest[slot] >= 0 && cache.dirty[slot]) {
+      auto reg = static_cast<uint8_t>(cache.guest[slot]);
+      as_.Movq(State(reg == kRegSP ? kSpOffset : RegOffset(reg)), CacheReg(slot));
+    }
+  }
+}
+
+void LiteTranslator::EmitCacheReload(const RegCache& cache) {
+  for (int slot = 0; slot < RegCache::kSlots; slot++) {
+    if (cache.guest[slot] >= 0) {
+      auto reg = static_cast<uint8_t>(cache.guest[slot]);
+      as_.Movq(CacheReg(slot), State(reg == kRegSP ? kSpOffset : RegOffset(reg)));
+    }
+  }
+}
+
+void LiteTranslator::FlushRegCache() {
+  EmitCacheWriteback(cache_);
+  cache_ = RegCache{};
+}
+
+void LiteTranslator::BindResume(Assembler::Label* resume) {
+  as_.Bind(resume);
+  for (SimdSlowPath& path : simd_slow_paths_) {
+    if (path.resume == resume) {
+      path.resume_cache = cache_;
+    }
+  }
+}
+
 void LiteTranslator::LoadReg(Register dst, uint8_t reg, bool sf) {
   if (reg == kRegZR) {
-    as_.Xorl(dst, dst);
+    as_.Movl(dst, 0);  // not XOR: keeps the host flags (flags_in_host_)
+    return;
+  }
+  if (int slot = CacheSlot(reg, /*load=*/true); slot >= 0) {
+    sf ? as_.Movq(dst, CacheReg(slot)) : as_.Movl(dst, CacheReg(slot));
     return;
   }
   int32_t offset = reg == kRegSP ? kSpOffset : RegOffset(reg);
@@ -139,6 +232,11 @@ void LiteTranslator::StoreReg(uint8_t reg, Register src, bool sf) {
   }
   if (!sf) {
     as_.Movl(src, src);  // 32-bit writes zero the upper half
+  }
+  if (int slot = CacheSlot(reg, /*load=*/false); slot >= 0) {
+    as_.Movq(CacheReg(slot), src);
+    cache_.dirty[slot] = true;
+    return;
   }
   as_.Movq(State(reg == kRegSP ? kSpOffset : RegOffset(reg)), src);
 }
@@ -201,8 +299,8 @@ void LiteTranslator::StoreFlags(bool inverted_carry) {
   }
   as_.Lahf();                               // AH = SF:ZF:x:AF:x:PF:x:CF
   as_.Setcc(Condition::kOverflow, as_.rax);  // AL = OF
-  as_.Andl(as_.rax, kFlagsMask);
-  as_.Movw(State(kFlagsOffset), as_.rax);
+  as_.Movw(State(kFlagsOffset), as_.rax);    // N, Z, C, V where readers look
+  flags_set_here_ = true;
 }
 
 void LiteTranslator::StoreNzcvConstant(uint8_t nzcv) {
@@ -210,12 +308,15 @@ void LiteTranslator::StoreNzcvConstant(uint8_t nzcv) {
 }
 
 Condition LiteTranslator::LoadFlagsForCond(Cond cond) {
-  as_.Movzxwl(as_.rax, State(kFlagsOffset));
-  // OF = V: 0x7fffffff + 1 overflows, + 0 doesn't.
-  as_.Movl(as_.r11, as_.rax);
-  as_.Andl(as_.r11, 1);
-  as_.Addl(as_.r11, 0x7fffffff);
-  as_.Sahf();  // SF, ZF, CF = N, Z, C (from AH); OF untouched
+  if (!flags_in_host_) {
+    as_.Movzxwl(as_.rax, State(kFlagsOffset));
+    // OF = V: 0x7fffffff + 1 overflows, + 0 doesn't.
+    as_.Movl(as_.r11, as_.rax);
+    as_.Andl(as_.r11, 1);
+    as_.Addl(as_.r11, 0x7fffffff);
+    as_.Sahf();  // SF, ZF, CF = N, Z, C (from AH); OF untouched
+  }
+  flags_in_host_ = false;  // CMC below; and the caller's code may change them
   switch (cond) {
     case Cond::kEQ:
       return Condition::kEqual;
@@ -439,6 +540,13 @@ void LiteTranslator::AddSubCarry(const AddSubCarryArgs& args) {
 }
 
 void LiteTranslator::CondCompare(const CondCompareArgs& args) {
+  // Operands first: register cache loads must happen on every path.
+  LoadReg(as_.rcx, args.rn, args.sf);
+  if (args.imm_form) {
+    as_.Movl(as_.rdx, args.rm_or_imm);
+  } else {
+    LoadReg(as_.rdx, args.rm_or_imm, args.sf);
+  }
   Assembler::Label* fail = nullptr;
   Assembler::Label* done = nullptr;
   if (args.cond != Cond::kAL && args.cond != Cond::kNV) {
@@ -447,18 +555,13 @@ void LiteTranslator::CondCompare(const CondCompareArgs& args) {
     Condition cond = LoadFlagsForCond(args.cond);
     as_.Jcc(Invert(cond), *fail);
   }
-  LoadReg(as_.rcx, args.rn, args.sf);
-  if (args.imm_form) {
-    as_.Movl(as_.rdx, args.rm_or_imm);
-  } else {
-    LoadReg(as_.rdx, args.rm_or_imm, args.sf);
-  }
   EmitAddSub(args.sf, args.sub, /*set_flags=*/true, as_.rcx, as_.rdx);
   if (fail) {
     as_.Jmp(*done);
     as_.Bind(fail);
     StoreNzcvConstant(args.nzcv);
     as_.Bind(done);
+    flags_set_here_ = false;  // the host flags hold NZCV only on one path
   }
 }
 
@@ -469,20 +572,25 @@ void LiteTranslator::CondSelect(const CondSelectArgs& args) {
     return;
   }
   LoadReg(as_.rdx, args.rm, args.sf);
+  Condition cond = LoadFlagsForCond(args.cond);
+  // From here on only flag-preserving instructions until the CMOV.
   switch (args.op) {
     case CondSelectOp::kCsel:
       break;
     case CondSelectOp::kCsinc:
-      as_.Addq(as_.rdx, 1);
+      as_.Leaq(as_.rdx, {.base = as_.rdx, .disp = 1});
       break;
     case CondSelectOp::kCsinv:
       as_.Notq(as_.rdx);
       break;
     case CondSelectOp::kCsneg:
+      // NEG changes the flags: keep the condition in r11 first.
+      as_.Setcc(cond, as_.r11);
       as_.Negq(as_.rdx);
+      as_.Testb(as_.r11, as_.r11);
+      cond = Condition::kNotZero;
       break;
   }
-  Condition cond = LoadFlagsForCond(args.cond);
   as_.Cmovq(Invert(cond), as_.rcx, as_.rdx);
   StoreReg(args.rd, as_.rcx, args.sf);  // truncates for 32-bit
 }
@@ -667,19 +775,15 @@ void LiteTranslator::DataProc1(const DataProc1Args& args) {
 // ---- Branches ----
 
 void LiteTranslator::CondBranch(const CondBranchArgs& args) {
-  region_end_ = true;
   if (args.cond == Cond::kAL || args.cond == Cond::kNV) {
+    region_end_ = true;
     return ExitRegionTo(pc_ + args.offset);
   }
-  Assembler::Label* taken = as_.MakeLabel();
-  as_.Jcc(LoadFlagsForCond(args.cond), *taken);
-  ExitRegionTo(pc_ + 4);
-  as_.Bind(taken);
-  ExitRegionTo(pc_ + args.offset);
+  BranchOut(LoadFlagsForCond(args.cond), pc_ + args.offset);
 }
 
 void LiteTranslator::BranchImm(const BranchImmArgs& args) {
-  region_end_ = true;
+  region_end_ = true;  // a branch to the region start loops (EmitExitTo)
   if (args.link) {
     as_.Movq(as_.rcx, static_cast<int64_t>(pc_ + 4));
     StoreReg(30, as_.rcx, true);
@@ -694,6 +798,7 @@ void LiteTranslator::BranchReg(const BranchRegArgs& args) {
     as_.Movq(as_.rcx, static_cast<int64_t>(pc_ + 4));
     StoreReg(30, as_.rcx, true);
   }
+  EmitCacheWriteback(cache_);
   // The translation cache covers 48-bit addresses; leave anything else to
   // the dispatcher (which faults it as the interpreter does).
   Assembler::Label* outside = as_.MakeLabel();
@@ -706,25 +811,15 @@ void LiteTranslator::BranchReg(const BranchRegArgs& args) {
 }
 
 void LiteTranslator::CompareBranch(const CompareBranchArgs& args) {
-  region_end_ = true;
   LoadReg(as_.rcx, args.rt, args.sf);
   as_.Testq(as_.rcx, as_.rcx);
-  Assembler::Label* taken = as_.MakeLabel();
-  as_.Jcc(args.nonzero ? Condition::kNotZero : Condition::kZero, *taken);
-  ExitRegionTo(pc_ + 4);
-  as_.Bind(taken);
-  ExitRegionTo(pc_ + args.offset);
+  BranchOut(args.nonzero ? Condition::kNotZero : Condition::kZero, pc_ + args.offset);
 }
 
 void LiteTranslator::TestBranch(const TestBranchArgs& args) {
-  region_end_ = true;
   LoadReg(as_.rcx, args.rt, true);
   as_.Btq(as_.rcx, static_cast<int8_t>(args.bit));
-  Assembler::Label* taken = as_.MakeLabel();
-  as_.Jcc(args.nonzero ? Condition::kCarry : Condition::kNotCarry, *taken);
-  ExitRegionTo(pc_ + 4);
-  as_.Bind(taken);
-  ExitRegionTo(pc_ + args.offset);
+  BranchOut(args.nonzero ? Condition::kCarry : Condition::kNotCarry, pc_ + args.offset);
 }
 
 // ---- System ----
@@ -735,6 +830,7 @@ void LiteTranslator::Svc(const ExceptionArgs&) {
   // syscall moved the PC (rt_sigreturn, a guest signal handler that changed
   // its ucontext).
   region_end_ = true;
+  FlushRegCache();
   as_.Movq(as_.rdi, static_cast<int64_t>(pc_));
   as_.Movq(State(offsetof(ThreadState, cpu.insn_addr)), as_.rdi);
   as_.Movq(State(offsetof(ThreadState, residence)), kOutsideGeneratedCode);
@@ -797,18 +893,23 @@ void LiteTranslator::ApplyTbi(Register addr) {
   as_.Movq(as_.r11, addr);
   as_.Shrq(as_.r11, int8_t{47});
   as_.Jcc(Condition::kNotZero, *label);
-  interpret_paths_.push_back({label, pc_});
+  interpret_paths_.push_back({label, pc_, cache_});
 }
 
 void LiteTranslator::RecoveryPoint() {
   Assembler::Label* label = as_.MakeLabel();
   as_.SetRecoveryPoint(label);
-  recoveries_.push_back({label, pc_});
+  recoveries_.push_back({label, pc_, cache_});
 }
 
 void LiteTranslator::EmitRecoveryCode() {
+  for (const SideExit& exit : side_exits_) {
+    as_.Bind(exit.label);
+    EmitExitTo(exit.target, exit.cache);
+  }
   for (const SimdSlowPath& path : simd_slow_paths_) {
     as_.Bind(path.label);
+    EmitCacheWriteback(path.guard_cache);
     CountForProfile(ProfileKind::kSlowPath, path.pc);
     as_.Movq(as_.rdi, static_cast<int64_t>(path.pc));
     as_.Movq(State(offsetof(ThreadState, cpu.insn_addr)), as_.rdi);
@@ -821,7 +922,12 @@ void LiteTranslator::EmitRecoveryCode() {
     as_.Testb(as_.rax, as_.rax);
     Assembler::Label* raised = as_.MakeLabel();
     as_.Jcc(Condition::kNotZero, *raised);
-    as_.Jmp(*path.resume);
+    if (path.exit_after) {
+      EmitExitTo(path.pc + 4, RegCache{});  // ThreadState is up to date
+    } else {
+      EmitCacheReload(path.resume_cache);
+      as_.Jmp(*path.resume);
+    }
     // As in CallInterpreter: leave with insn_addr as the handler left it.
     as_.Bind(raised);
     as_.Movq(as_.rax, State(offsetof(ThreadState, cpu.insn_addr)));
@@ -838,6 +944,7 @@ void LiteTranslator::EmitRecoveryCode() {
   // fault leaves it on the instruction with the guest signal pending).
   for (const Recovery& path : interpret_paths_) {
     as_.Bind(path.label);
+    EmitCacheWriteback(path.cache);
     as_.Movq(as_.rdi, static_cast<int64_t>(path.pc));
     as_.Movq(State(offsetof(ThreadState, cpu.insn_addr)), as_.rdi);
     as_.Movq(State(offsetof(ThreadState, residence)), kOutsideGeneratedCode);
@@ -852,6 +959,7 @@ void LiteTranslator::EmitRecoveryCode() {
   // unmodified, so leave with its PC and let the guest signal be delivered.
   for (const Recovery& recovery : recoveries_) {
     as_.Bind(recovery.label);
+    EmitCacheWriteback(recovery.cache);
     as_.Movq(as_.rax, static_cast<int64_t>(recovery.pc));
     EmitExitGeneratedCode(&as_, as_.rax);
   }
@@ -981,7 +1089,9 @@ void LiteTranslator::LoadStoreImm(const LoadStoreImmArgs& args) {
   if (args.mode != IndexMode::kPostIndex && args.offset) {
     as_.Addq(as_.rdx, static_cast<int32_t>(args.offset));
   }
-  ApplyTbi(as_.rdx);
+  if (args.rn != kRegSP) {  // SP is never tagged (docs/jit.md)
+    ApplyTbi(as_.rdx);
+  }
   EmitMemAccess(args.op, args.size_log2, args.rt, as_.rdx);
   if (args.mode != IndexMode::kOffset) {
     as_.Addq(as_.rcx, static_cast<int32_t>(args.offset));
@@ -1008,7 +1118,9 @@ void LiteTranslator::LoadStorePair(const LoadStorePairArgs& args) {
   if (args.mode != IndexMode::kPostIndex && args.offset) {
     as_.Addq(as_.rdx, static_cast<int32_t>(args.offset));
   }
-  ApplyTbi(as_.rdx);
+  if (args.rn != kRegSP) {  // SP is never tagged (docs/jit.md)
+    ApplyTbi(as_.rdx);
+  }
   Operand first{.base = as_.rdx};
   Operand second{.base = as_.rdx, .disp = static_cast<int32_t>(size)};
 

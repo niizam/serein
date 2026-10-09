@@ -36,9 +36,16 @@ constexpr int32_t kFlagsOffset = offsetof(ThreadState, cpu.flags);
 Assembler::Label* LiteTranslator::EmitFpcrGuard(const SimdArgs& args, Assembler::Label** slow) {
   *slow = as_.MakeLabel();
   Assembler::Label* resume = as_.MakeLabel();
-  simd_slow_paths_.push_back({*slow, resume, new SimdArgs(args), pc_});
+  const SimdArgs* stored = new SimdArgs(args);
+  simd_slow_paths_.push_back({*slow, resume, stored, pc_, cache_, {}});
+  if (fpcr_checked_) {
+    return resume;
+  }
+  Assembler::Label* fail = as_.MakeLabel();
+  simd_slow_paths_.push_back({fail, nullptr, stored, pc_, cache_, {}, /*exit_after=*/true});
   as_.Cmpl(State(kFpcrOffset), 0);
-  as_.Jcc(Condition::kNotEqual, **slow);
+  as_.Jcc(Condition::kNotEqual, *fail);
+  fpcr_checked_ = true;
   return resume;
 }
 
@@ -89,7 +96,7 @@ bool LiteTranslator::TrySimdFpMisc(const SimdArgs& args) {
       as_.Testl(as_.rax, static_cast<int32_t>((1u << lanes) - 1));
       as_.Jcc(Condition::kNotZero, *slow);
       StoreVResult(as_.xmm2, args);
-      as_.Bind(resume);
+      BindResume(resume);
       return true;
     }
     case VecOp::kFcmp: {
@@ -117,7 +124,7 @@ bool LiteTranslator::TrySimdFpMisc(const SimdArgs& args) {
       as_.Orl(as_.rax, as_.rcx);
       as_.Orl(as_.rax, as_.rdx);
       as_.Movw(State(kFlagsOffset), as_.rax);
-      as_.Bind(resume);
+      BindResume(resume);
       return true;
     }
     case VecOp::kFcsel: {
@@ -181,7 +188,7 @@ bool LiteTranslator::TrySimdFpMisc(const SimdArgs& args) {
       }
       as_.Jcc(Condition::kEqual, *slow);
       StoreReg(args.rd, as_.rax, sf);
-      as_.Bind(resume);
+      BindResume(resume);
       return true;
     }
     case VecOp::kFcvtToInt: {
@@ -203,7 +210,7 @@ bool LiteTranslator::TrySimdFpMisc(const SimdArgs& args) {
       as_.Testl(as_.rax, static_cast<int32_t>((1u << lanes) - 1));
       as_.Jcc(Condition::kNotZero, *slow);
       StoreVResult(as_.xmm0, args);
-      as_.Bind(resume);
+      BindResume(resume);
       return true;
     }
     default:

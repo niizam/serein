@@ -1,7 +1,9 @@
 // ARM64 → x86-64 lite translator (docs/jit.md): a decoder consumer, like
 // arm64::Interpreter, that emits one x86-64 template per guest instruction.
-// Guest state stays in ThreadState (rbp); instructions without a template
-// make the region end before them (the interpreter runs them).
+// Guest state lives in ThreadState (rbp), except that within a region up to
+// five guest X registers are cached in callee-saved host registers (the
+// register cache below). Instructions without a template call the
+// interpreter or end the region.
 
 #ifndef BERBERIS_LITE_TRANSLATOR_ARM64_LITE_TRANSLATOR_H_
 #define BERBERIS_LITE_TRANSLATOR_ARM64_LITE_TRANSLATOR_H_
@@ -28,11 +30,14 @@ class LiteTranslator {
 
   // ---- Region driver interface ----
 
+  // Once, before the first instruction (the target of in-region loops).
+  void BeginRegion(GuestAddr start);
   void StartInsn(GuestAddr pc);
   // False if the last instruction has no template; then no code was emitted
   // for it.
   bool success() const { return success_; }
-  // True after an instruction that left the region (branches).
+  // True after an instruction that left the region (unconditional
+  // branches; conditional ones exit out of line and the region continues).
   bool region_end() const { return region_end_; }
   // Falls through to the guest code at pc.
   void ExitRegion(GuestAddr pc);
@@ -94,10 +99,14 @@ class LiteTranslator {
   // Branches to an out-of-line interpreter call unless FPCR has its
   // defaults; returns the label where the template's result is complete.
   Assembler::Label* EmitFpcrGuard(const SimdArgs& args, Assembler::Label** slow);
-  // Branches to an out-of-line interpreter call for this instruction if the
-  // host can't produce Arm's result (FPCR not default, FPSR.IXC not yet set,
-  // host MXCSR not default). Returns the label to bind where the template's
-  // result is complete (the slow path resumes there).
+  // Returns a slow path label for this instruction (an out-of-line
+  // interpreter call that resumes after the template; bind the returned
+  // label with BindResume where the template's result is complete), and
+  // checks once per region that the host can produce Arm's results: FPCR at
+  // its defaults, FPSR.IXC already set, host MXCSR at its defaults. Those
+  // only change through interpreter calls (after which the next FP
+  // instruction checks again); if the check fails, this instruction runs in
+  // the interpreter and execution leaves the region after it.
   Assembler::Label* EmitFpGuards(const SimdArgs& args, Assembler::Label** slow);
   // What a tiny or zero result lane (lowest binade or below) means for an
   // operation: whether the host's result and flags may differ from Arm's
@@ -128,15 +137,45 @@ class LiteTranslator {
   // Guest registers (kRegZR reads as 0, writes are dropped; kRegSP is SP).
   void LoadReg(Register dst, uint8_t reg, bool sf);
   void StoreReg(uint8_t reg, Register src, bool sf);
+
+  // ---- Register cache (docs/jit.md, "Register cache") ----
+  // Guest X registers and SP in callee-saved host registers (rbx, r12-r15:
+  // saved by berberis_RunGeneratedCode, preserved by helper calls), first
+  // come first served within a region. ThreadState is brought up to date
+  // (dirty slots written back) wherever something else may read it: region
+  // exits, helper calls, recovery and slow paths.
+  struct RegCache {
+    static constexpr int kSlots = 5;
+    int8_t guest[kSlots] = {-1, -1, -1, -1, -1};  // cached guest register, or -1
+    bool dirty[kSlots] = {};
+  };
+  static Register CacheReg(int slot);
+  // The slot holding guest register `reg`, allocating a free one (loading
+  // the register if `load`); -1 if there is none.
+  int CacheSlot(uint8_t reg, bool load);
+  // Stores the dirty slots of `cache` to ThreadState.
+  void EmitCacheWriteback(const RegCache& cache);
+  // Loads every slot of `cache` from ThreadState.
+  void EmitCacheReload(const RegCache& cache);
+  // Writes back and empties the cache (before calls that read or write
+  // guest registers in ThreadState).
+  void FlushRegCache();
+  // Binds a slow path's resume label and records the cache there (the slow
+  // path reloads it after the interpreter call).
+  void BindResume(Assembler::Label* resume);
   void ShiftReg(Register reg, bool sf, Shift shift, uint8_t amount);
   void ExtendReg(Register reg, Extend ext, uint8_t shift);
 
   // NZCV from the host flags of the last x86 add/sub/logical op. inverted_carry:
-  // x86 CF is a borrow (sub), the inverse of Arm's C.
+  // x86 CF is a borrow (sub), the inverse of Arm's C. The host flags then hold
+  // NZCV (SF, ZF, CF, OF) to the end of the instruction, and the next
+  // instruction may use them instead of reloading (flags_in_host_). The
+  // stored word keeps x86's AF/PF/bit-1 noise: readers test single bits.
   void StoreFlags(bool inverted_carry);
   void StoreNzcvConstant(uint8_t nzcv);
-  // Loads the guest NZCV into the host flags (clobbers rax and r11) and
-  // returns the x86 condition equivalent to cond.
+  // Loads the guest NZCV into the host flags (clobbers rax and r11) unless
+  // they are there already, and returns the x86 condition equivalent to
+  // cond. Use the result before anything else changes the host flags.
   Condition LoadFlagsForCond(Cond cond);
   // x86 add/sub of `src` into `dst`; set_flags stores NZCV.
   void EmitAddSub(bool sf, bool sub, bool set_flags, Register dst, Register src);
@@ -153,8 +192,22 @@ class LiteTranslator {
   void RecoveryPoint();
 
   void ExitRegionTo(GuestAddr target);
+  // A conditional branch: jumps to `target` (out of line) if `cond` holds,
+  // and the region continues at the next instruction.
+  void BranchOut(Condition cond, GuestAddr target);
+  // Leaves for `target` with `cache` written back, or loops to the region
+  // start (checking for pending signals).
+  void EmitExitTo(GuestAddr target, const RegCache& cache);
 
   Assembler as_;
+  GuestAddr region_start_ = 0;
+  Assembler::Label* start_label_ = nullptr;
+  bool flags_in_host_ = false;   // host flags hold NZCV at this point
+  // Checked at run time since the region start or the last interpreter call
+  // (EmitFpGuards, EmitFpcrGuard).
+  bool fp_checked_ = false;    // FPCR, FPSR.IXC and MXCSR
+  bool fpcr_checked_ = false;  // FPCR
+  bool flags_set_here_ = false;  // this instruction left NZCV in the host flags
   GuestAddr pc_ = 0;
   uint32_t insn_start_ = 0;
   bool success_ = true;
@@ -162,9 +215,11 @@ class LiteTranslator {
   // Exits bound at the end of the region (EmitRecoveryCode). On the heap:
   // translation may run on a 16 KiB host stack (GetStackSizeForTranslation;
   // a vfork child translates on its GuestThread's stack).
+  RegCache cache_;
   struct Recovery {
     Assembler::Label* label;
     GuestAddr pc;
+    RegCache cache;  // to write back before leaving
   };
   // Host faults at recovery points: leave with the instruction's PC.
   std::vector<Recovery> recoveries_;
@@ -180,8 +235,18 @@ class LiteTranslator {
     Assembler::Label* resume;
     const SimdArgs* args;
     GuestAddr pc;
+    RegCache guard_cache;   // written back before the call
+    RegCache resume_cache;  // reloaded after it
+    bool exit_after = false;  // leave the region at pc + 4 instead of resuming
   };
   std::vector<SimdSlowPath> simd_slow_paths_;
+  // Taken conditional branches.
+  struct SideExit {
+    Assembler::Label* label;
+    GuestAddr target;
+    RegCache cache;
+  };
+  std::vector<SideExit> side_exits_;
 
  public:
   void EmitRecoveryCode();

@@ -354,3 +354,53 @@ FGO). Start the emulator with `-qemu -cpu android64,+fma,+avx2,+bmi1,+bmi2`
 - Validation: 29/29 host tests; fuzzer FP classes (`fp_scalar`, `fp_conv`,
   `fp_fixed`, `fp_3src`, `fp_dp`, `simd_same`, `simd_misc`,
   `simd_indexed`) and `ldst_excl`/`ldst_atomic` identical to qemu.
+
+### Code quality: register cache, superblocks, host flags, FP guards (2026-10-09)
+
+Found with `BERBERIS_PERF_MAP=<dir>` (host): it names each region in
+`/tmp/perf-<pid>.map` and writes its code to `<dir>/<guest pc>.bin`. The
+code pool is a memfd, so `perf report` shows offsets in `memfd:exec`;
+resolve `perf script -F ip` against the map instead. The hot loops showed
+4-instruction regions (one per branch), NZCV stored and reloaded through
+memory for every compare-and-branch, and full FP guards (including an
+`STMXCSR`) on every FP instruction.
+
+- **Register cache.** Up to five guest X registers (or SP) live in
+  callee-saved host registers (rbx, r12–r15; saved by
+  `berberis_RunGeneratedCode`, preserved by helper calls) within a region,
+  first come first served. `LoadReg` loads a register into its slot once,
+  `StoreReg` writes the slot and marks it dirty. Dirty slots are written
+  back at every region exit and before every helper call (which also
+  empties the cache). Out-of-line paths record the cache at their branch
+  point: recovery points and interpret paths write that snapshot back
+  before leaving; template slow paths write it back, call the interpreter,
+  then reload the cache as it is at their resume point. Templates load
+  their operands before any internal branch so every path maps the same
+  registers.
+- **Superblocks.** Conditional branches (`B.cond`, `CBZ/CBNZ`, `TBZ/TBNZ`)
+  no longer end a region: the taken path is an out-of-line exit (with the
+  cache written back as it was at the branch), and translation continues
+  on the fall-through path. A branch back to the region's first
+  instruction (conditional or not) jumps there directly after a
+  pending-signal check, so simple loops stay in one region.
+- **Flags in host EFLAGS.** `StoreFlags` no longer masks the `LAHF`/`SETO`
+  word (masking with `AND` clobbered EFLAGS; every reader tests single
+  bits), so after a flag-setting instruction the host flags still hold
+  NZCV. The next instruction's `LoadFlagsForCond` then uses them directly
+  instead of reloading the word and rebuilding the flags with `SAHF`.
+  Consumers keep EFLAGS intact until they use them (`MOV 0` for XZR,
+  `LEA` for CSINC, `SETcc` before CSNEG's `NEG`).
+- **FP guards once per region.** The FPCR/FPSR.IXC/MXCSR check runs at the
+  first FP instruction of a region and again after any interpreter call
+  (which may write FPCR or FPSR). If it fails, that instruction runs in the
+  interpreter and execution leaves the region after it (the next region
+  checks again), so no later instruction runs unchecked. Result-check slow
+  paths (inf/NaN/tiny) still resume in the region.
+
+- **SP-based accesses skip TBI** (immediate and pair forms): the stack
+  pointer is never tagged. A non-canonical SP would still fault, with the
+  host's `SI_KERNEL` instead of `SEGV_MAPERR`.
+
+`cpu_bench`: 0.138 → 0.108 s (lz+crc 0.027, sort 0.035, fp 0.046), 2.7×
+native x86-64. Validation: 29/29 host tests; every fuzzer class (seeds 1–2,
+10⁵ iterations) identical to qemu.

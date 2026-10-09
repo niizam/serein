@@ -38,7 +38,7 @@ void LiteTranslator::EmitAtomicAddress(uint8_t rn, unsigned size) {
     Assembler::Label* misaligned = as_.MakeLabel();
     as_.Testl(as_.rdx, static_cast<int32_t>(size - 1));
     as_.Jcc(Condition::kNotZero, *misaligned);
-    interpret_paths_.push_back({misaligned, pc_});
+    interpret_paths_.push_back({misaligned, pc_, cache_});
   }
   ApplyTbi(as_.rdx);
 }

@@ -86,11 +86,17 @@ void LiteTranslator::StoreVResult(XMMRegister value, const SimdArgs& args) {
 Assembler::Label* LiteTranslator::EmitFpGuards(const SimdArgs& args, Assembler::Label** slow) {
   *slow = as_.MakeLabel();
   Assembler::Label* resume = as_.MakeLabel();
-  simd_slow_paths_.push_back({*slow, resume, new SimdArgs(args), pc_});
+  const SimdArgs* stored = new SimdArgs(args);
+  simd_slow_paths_.push_back({*slow, resume, stored, pc_, cache_, {}});
+  if (fp_checked_) {
+    return resume;
+  }
+  Assembler::Label* fail = as_.MakeLabel();
+  simd_slow_paths_.push_back({fail, nullptr, stored, pc_, cache_, {}, /*exit_after=*/true});
   as_.Cmpl(State(kFpcrOffset), 0);
-  as_.Jcc(Condition::kNotEqual, **slow);
+  as_.Jcc(Condition::kNotEqual, *fail);
   as_.Testl(State(kFpsrOffset), static_cast<int32_t>(kFpsrIxc));
-  as_.Jcc(Condition::kZero, **slow);
+  as_.Jcc(Condition::kZero, *fail);
   // Host MXCSR: all exceptions masked, round to nearest, no FTZ/DAZ.
   as_.Subq(as_.rsp, 16);
   as_.Stmxcsr({.base = as_.rsp});
@@ -98,7 +104,8 @@ Assembler::Label* LiteTranslator::EmitFpGuards(const SimdArgs& args, Assembler::
   as_.Addq(as_.rsp, 16);
   as_.Andl(as_.rax, ~0x3f);
   as_.Cmpl(as_.rax, 0x1f80);
-  as_.Jcc(Condition::kNotEqual, **slow);
+  as_.Jcc(Condition::kNotEqual, *fail);
+  fp_checked_ = fpcr_checked_ = true;
   return resume;
 }
 
@@ -267,7 +274,7 @@ bool LiteTranslator::TrySimdFpArith(const SimdArgs& args) {
   SimdArgs store_args = args;
   store_args.scalar = scalar;
   StoreVResult(as_.xmm0, store_args);
-  as_.Bind(resume);
+  BindResume(resume);
   return true;
 }
 
@@ -336,11 +343,11 @@ bool LiteTranslator::TrySimdCopy(const SimdArgs& args) {
       return true;
     }
     case VecOp::kDupGeneral:
+      if (args.size == 0 && !host_platform::kHasSSSE3) {
+        return false;
+      }
       LoadReg(as_.rcx, args.rn, true);
       if (args.size == 0) {
-        if (!host_platform::kHasSSSE3) {
-          return false;
-        }
         as_.Movd(as_.xmm0, as_.rcx);
         as_.Pxor(as_.xmm1, as_.xmm1);
         as_.Pshufb(as_.xmm0, as_.xmm1);  // byte 0 everywhere

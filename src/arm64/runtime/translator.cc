@@ -11,6 +11,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <cstdio>
+#include <unistd.h>
 
 #if defined(__BIONIC__)
 #include <sys/system_properties.h>
@@ -66,6 +68,28 @@ bool LiteTranslationEnabled() {
   return enabled;
 }
 
+// BERBERIS_PERF_MAP=<dir> (host, for `perf`; docs/jit.md "Profiling"):
+// names each translated region in /tmp/perf-<pid>.map and writes its host
+// code to <dir>/<guest pc>.bin for disassembly.
+void RecordRegionForPerf(GuestAddr pc, HostCodeAddr code, size_t size) {
+  static const char* dir = getenv("BERBERIS_PERF_MAP");
+  if (!dir) {
+    return;
+  }
+  char path[512];
+  snprintf(path, sizeof(path), "/tmp/perf-%d.map", getpid());
+  if (FILE* f = fopen(path, "ae")) {
+    fprintf(f, "%lx %zx guest_%lx\n", static_cast<unsigned long>(code), size,
+            static_cast<unsigned long>(pc));
+    fclose(f);
+  }
+  snprintf(path, sizeof(path), "%s/%lx.bin", dir, static_cast<unsigned long>(pc));
+  if (FILE* f = fopen(path, "we")) {
+    fwrite(reinterpret_cast<const void*>(code), 1, size, f);
+    fclose(f);
+  }
+}
+
 void TranslateRegion(GuestAddr pc) {
   TranslationCache* cache = TranslationCache::GetInstance();
 
@@ -90,6 +114,7 @@ void TranslateRegion(GuestAddr pc) {
     auto [success, stop_pc] = arm64::TryLiteTranslateRegion(pc, pc + exec_size, &machine_code);
     if (success) {
       HostCodeAddr host_code = GetDefaultCodePoolInstance()->Add(&machine_code);
+      RecordRegionForPerf(pc, host_code, machine_code.install_size());
       cache->SetTranslatedAndUnlock(pc,
                                     entry,
                                     stop_pc - pc,
