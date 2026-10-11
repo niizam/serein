@@ -272,8 +272,14 @@ def tname(name):
     return "bp_" + re.sub(r"[^A-Za-z0-9_]", "_", name)
 
 
+# The repository root (this file lives in tools/build/). Generated paths under it
+# are written as ${CMAKE_SOURCE_DIR}/..., so the generated files work in any clone.
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
 def cm(s):
     """Quote for CMake. '$' is left alone: paths use ${BB_GEN} and genexes."""
+    s = s.replace(REPO_ROOT + "/", "${CMAKE_SOURCE_DIR}/")
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 

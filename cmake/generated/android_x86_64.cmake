@@ -4,21 +4,21 @@
 
 # cc_library_static libberberis_base  (third_party/berberis/base)
 add_library(bp_libberberis_base STATIC
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/base/config_globals.cc"
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/base/config_globals_custom.cc"
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/base/exec_region.cc"
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/base/format_buffer.cc"
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/base/large_mmap.cc"
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/base/maps_snapshot.cc"
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/base/mapped_file_fragment.cc"
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/base/memfd_backed_mmap.cc"
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/base/mmap_posix.cc"
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/base/prctl_helpers.cc"
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/base/tracing.cc"
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/base/raw_syscall_x86_64.S"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/base/config_globals.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/base/config_globals_custom.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/base/exec_region.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/base/format_buffer.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/base/large_mmap.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/base/maps_snapshot.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/base/mapped_file_fragment.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/base/memfd_backed_mmap.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/base/mmap_posix.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/base/prctl_helpers.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/base/tracing.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/base/raw_syscall_x86_64.S"
 )
 target_include_directories(bp_libberberis_base PUBLIC
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/base"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/base"
 )
 target_compile_options(bp_libberberis_base PRIVATE
   "$<$<COMPILE_LANGUAGE:C,CXX>:-Wall>"
@@ -38,7 +38,7 @@ target_compile_definitions(bp_libberberis_base PUBLIC "BERBERIS_GUEST_LP64=1")
 add_library(bp_libberberis_base_headers INTERFACE
 )
 target_include_directories(bp_libberberis_base_headers INTERFACE
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/base/include"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/base/include"
 )
 target_link_libraries(bp_libberberis_base_headers INTERFACE
   bb_libbase
@@ -50,10 +50,10 @@ target_link_libraries(bp_libberberis_base PUBLIC
 
 # cc_library_static libberberis_assembler  (third_party/berberis/assembler)
 add_library(bp_libberberis_assembler STATIC
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/machine_code.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/machine_code.cc"
 )
 target_include_directories(bp_libberberis_assembler PUBLIC
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler"
 )
 target_compile_options(bp_libberberis_assembler PRIVATE
   "$<$<COMPILE_LANGUAGE:C,CXX>:-Wall>"
@@ -76,8 +76,8 @@ add_library(bp_libberberis_assembler_headers INTERFACE
 file(MAKE_DIRECTORY "${BB_GEN}/libberberis_assembler_gen_public_headers_riscv32/berberis/assembler")
 add_custom_command(
   OUTPUT "${BB_GEN}/libberberis_assembler_gen_public_headers_riscv32/berberis/assembler/gen_assembler_common_riscv-inl.h" "${BB_GEN}/libberberis_assembler_gen_public_headers_riscv32/berberis/assembler/gen_assembler_rv32-inl.h"
-  COMMAND "${CMAKE_COMMAND}" "-E" "env" "PYTHONPATH=/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler" "${Python3_EXECUTABLE}" "-B" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/gen_asm.py" "--binary-assembler" "${BB_GEN}/libberberis_assembler_gen_public_headers_riscv32/berberis/assembler/gen_assembler_common_riscv-inl.h" "${BB_GEN}/libberberis_assembler_gen_public_headers_riscv32/berberis/assembler/gen_assembler_rv32-inl.h" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_riscv.json" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_rv32.json"
-  DEPENDS "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_riscv.json" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_rv32.json" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/gen_asm.py" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/asm_defs.py"
+  COMMAND "${CMAKE_COMMAND}" "-E" "env" "PYTHONPATH=${CMAKE_SOURCE_DIR}/third_party/berberis/assembler" "${Python3_EXECUTABLE}" "-B" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/gen_asm.py" "--binary-assembler" "${BB_GEN}/libberberis_assembler_gen_public_headers_riscv32/berberis/assembler/gen_assembler_common_riscv-inl.h" "${BB_GEN}/libberberis_assembler_gen_public_headers_riscv32/berberis/assembler/gen_assembler_rv32-inl.h" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_riscv.json" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_rv32.json"
+  DEPENDS "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_riscv.json" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_rv32.json" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/gen_asm.py" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/asm_defs.py"
   COMMENT "genrule libberberis_assembler_gen_public_headers_riscv32"
   VERBATIM)
 add_custom_target(bp_libberberis_assembler_gen_public_headers_riscv32 DEPENDS "${BB_GEN}/libberberis_assembler_gen_public_headers_riscv32/berberis/assembler/gen_assembler_common_riscv-inl.h" "${BB_GEN}/libberberis_assembler_gen_public_headers_riscv32/berberis/assembler/gen_assembler_rv32-inl.h")
@@ -86,8 +86,8 @@ add_custom_target(bp_libberberis_assembler_gen_public_headers_riscv32 DEPENDS "$
 file(MAKE_DIRECTORY "${BB_GEN}/libberberis_assembler_gen_public_headers_using_riscv32/berberis/assembler")
 add_custom_command(
   OUTPUT "${BB_GEN}/libberberis_assembler_gen_public_headers_using_riscv32/berberis/assembler/gen_assembler_rv32-using-inl.h"
-  COMMAND "${CMAKE_COMMAND}" "-E" "env" "PYTHONPATH=/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler" "${Python3_EXECUTABLE}" "-B" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/gen_asm.py" "--using" "${BB_GEN}/libberberis_assembler_gen_public_headers_using_riscv32/berberis/assembler/gen_assembler_rv32-using-inl.h" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_riscv.json" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_rv32.json"
-  DEPENDS "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_riscv.json" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_rv32.json" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/gen_asm.py" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/asm_defs.py"
+  COMMAND "${CMAKE_COMMAND}" "-E" "env" "PYTHONPATH=${CMAKE_SOURCE_DIR}/third_party/berberis/assembler" "${Python3_EXECUTABLE}" "-B" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/gen_asm.py" "--using" "${BB_GEN}/libberberis_assembler_gen_public_headers_using_riscv32/berberis/assembler/gen_assembler_rv32-using-inl.h" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_riscv.json" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_rv32.json"
+  DEPENDS "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_riscv.json" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_rv32.json" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/gen_asm.py" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/asm_defs.py"
   COMMENT "genrule libberberis_assembler_gen_public_headers_using_riscv32"
   VERBATIM)
 add_custom_target(bp_libberberis_assembler_gen_public_headers_using_riscv32 DEPENDS "${BB_GEN}/libberberis_assembler_gen_public_headers_using_riscv32/berberis/assembler/gen_assembler_rv32-using-inl.h")
@@ -96,8 +96,8 @@ add_custom_target(bp_libberberis_assembler_gen_public_headers_using_riscv32 DEPE
 file(MAKE_DIRECTORY "${BB_GEN}/libberberis_assembler_gen_public_headers_riscv64/berberis/assembler")
 add_custom_command(
   OUTPUT "${BB_GEN}/libberberis_assembler_gen_public_headers_riscv64/berberis/assembler/gen_assembler_common_riscv-inl.h" "${BB_GEN}/libberberis_assembler_gen_public_headers_riscv64/berberis/assembler/gen_assembler_rv64-inl.h"
-  COMMAND "${CMAKE_COMMAND}" "-E" "env" "PYTHONPATH=/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler" "${Python3_EXECUTABLE}" "-B" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/gen_asm.py" "--binary-assembler" "${BB_GEN}/libberberis_assembler_gen_public_headers_riscv64/berberis/assembler/gen_assembler_common_riscv-inl.h" "${BB_GEN}/libberberis_assembler_gen_public_headers_riscv64/berberis/assembler/gen_assembler_rv64-inl.h" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_riscv.json" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_rv64.json"
-  DEPENDS "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_riscv.json" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_rv64.json" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/gen_asm.py" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/asm_defs.py"
+  COMMAND "${CMAKE_COMMAND}" "-E" "env" "PYTHONPATH=${CMAKE_SOURCE_DIR}/third_party/berberis/assembler" "${Python3_EXECUTABLE}" "-B" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/gen_asm.py" "--binary-assembler" "${BB_GEN}/libberberis_assembler_gen_public_headers_riscv64/berberis/assembler/gen_assembler_common_riscv-inl.h" "${BB_GEN}/libberberis_assembler_gen_public_headers_riscv64/berberis/assembler/gen_assembler_rv64-inl.h" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_riscv.json" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_rv64.json"
+  DEPENDS "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_riscv.json" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_rv64.json" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/gen_asm.py" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/asm_defs.py"
   COMMENT "genrule libberberis_assembler_gen_public_headers_riscv64"
   VERBATIM)
 add_custom_target(bp_libberberis_assembler_gen_public_headers_riscv64 DEPENDS "${BB_GEN}/libberberis_assembler_gen_public_headers_riscv64/berberis/assembler/gen_assembler_common_riscv-inl.h" "${BB_GEN}/libberberis_assembler_gen_public_headers_riscv64/berberis/assembler/gen_assembler_rv64-inl.h")
@@ -106,8 +106,8 @@ add_custom_target(bp_libberberis_assembler_gen_public_headers_riscv64 DEPENDS "$
 file(MAKE_DIRECTORY "${BB_GEN}/libberberis_assembler_gen_public_headers_using_riscv64/berberis/assembler")
 add_custom_command(
   OUTPUT "${BB_GEN}/libberberis_assembler_gen_public_headers_using_riscv64/berberis/assembler/gen_assembler_rv64-using-inl.h"
-  COMMAND "${CMAKE_COMMAND}" "-E" "env" "PYTHONPATH=/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler" "${Python3_EXECUTABLE}" "-B" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/gen_asm.py" "--using" "${BB_GEN}/libberberis_assembler_gen_public_headers_using_riscv64/berberis/assembler/gen_assembler_rv64-using-inl.h" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_riscv.json" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_rv64.json"
-  DEPENDS "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_riscv.json" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_rv64.json" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/gen_asm.py" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/asm_defs.py"
+  COMMAND "${CMAKE_COMMAND}" "-E" "env" "PYTHONPATH=${CMAKE_SOURCE_DIR}/third_party/berberis/assembler" "${Python3_EXECUTABLE}" "-B" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/gen_asm.py" "--using" "${BB_GEN}/libberberis_assembler_gen_public_headers_using_riscv64/berberis/assembler/gen_assembler_rv64-using-inl.h" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_riscv.json" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_rv64.json"
+  DEPENDS "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_riscv.json" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_rv64.json" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/gen_asm.py" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/asm_defs.py"
   COMMENT "genrule libberberis_assembler_gen_public_headers_using_riscv64"
   VERBATIM)
 add_custom_target(bp_libberberis_assembler_gen_public_headers_using_riscv64 DEPENDS "${BB_GEN}/libberberis_assembler_gen_public_headers_using_riscv64/berberis/assembler/gen_assembler_rv64-using-inl.h")
@@ -116,8 +116,8 @@ add_custom_target(bp_libberberis_assembler_gen_public_headers_using_riscv64 DEPE
 file(MAKE_DIRECTORY "${BB_GEN}/libberberis_assembler_gen_public_headers_using_riscv/berberis/assembler")
 add_custom_command(
   OUTPUT "${BB_GEN}/libberberis_assembler_gen_public_headers_using_riscv/berberis/assembler/gen_assembler_riscv-using-inl.h"
-  COMMAND "${CMAKE_COMMAND}" "-E" "env" "PYTHONPATH=/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler" "${Python3_EXECUTABLE}" "-B" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/gen_asm.py" "--using" "${BB_GEN}/libberberis_assembler_gen_public_headers_using_riscv/berberis/assembler/gen_assembler_riscv-using-inl.h" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_riscv.json"
-  DEPENDS "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_riscv.json" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/gen_asm.py" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/asm_defs.py"
+  COMMAND "${CMAKE_COMMAND}" "-E" "env" "PYTHONPATH=${CMAKE_SOURCE_DIR}/third_party/berberis/assembler" "${Python3_EXECUTABLE}" "-B" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/gen_asm.py" "--using" "${BB_GEN}/libberberis_assembler_gen_public_headers_using_riscv/berberis/assembler/gen_assembler_riscv-using-inl.h" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_riscv.json"
+  DEPENDS "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_riscv.json" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/gen_asm.py" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/asm_defs.py"
   COMMENT "genrule libberberis_assembler_gen_public_headers_using_riscv"
   VERBATIM)
 add_custom_target(bp_libberberis_assembler_gen_public_headers_using_riscv DEPENDS "${BB_GEN}/libberberis_assembler_gen_public_headers_using_riscv/berberis/assembler/gen_assembler_riscv-using-inl.h")
@@ -126,8 +126,8 @@ add_custom_target(bp_libberberis_assembler_gen_public_headers_using_riscv DEPEND
 file(MAKE_DIRECTORY "${BB_GEN}/libberberis_assembler_gen_public_headers_x86_32/berberis/assembler")
 add_custom_command(
   OUTPUT "${BB_GEN}/libberberis_assembler_gen_public_headers_x86_32/berberis/assembler/gen_assembler_x86_32_and_x86_64-inl.h" "${BB_GEN}/libberberis_assembler_gen_public_headers_x86_32/berberis/assembler/gen_assembler_x86_32-inl.h"
-  COMMAND "${CMAKE_COMMAND}" "-E" "env" "PYTHONPATH=/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler" "${Python3_EXECUTABLE}" "-B" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/gen_asm.py" "--binary-assembler" "${BB_GEN}/libberberis_assembler_gen_public_headers_x86_32/berberis/assembler/gen_assembler_x86_32_and_x86_64-inl.h" "${BB_GEN}/libberberis_assembler_gen_public_headers_x86_32/berberis/assembler/gen_assembler_x86_32-inl.h" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_x86.json" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_x86_32.json"
-  DEPENDS "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_x86.json" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_x86_32.json" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/gen_asm.py" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/asm_defs.py"
+  COMMAND "${CMAKE_COMMAND}" "-E" "env" "PYTHONPATH=${CMAKE_SOURCE_DIR}/third_party/berberis/assembler" "${Python3_EXECUTABLE}" "-B" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/gen_asm.py" "--binary-assembler" "${BB_GEN}/libberberis_assembler_gen_public_headers_x86_32/berberis/assembler/gen_assembler_x86_32_and_x86_64-inl.h" "${BB_GEN}/libberberis_assembler_gen_public_headers_x86_32/berberis/assembler/gen_assembler_x86_32-inl.h" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_x86.json" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_x86_32.json"
+  DEPENDS "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_x86.json" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_x86_32.json" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/gen_asm.py" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/asm_defs.py"
   COMMENT "genrule libberberis_assembler_gen_public_headers_x86_32"
   VERBATIM)
 add_custom_target(bp_libberberis_assembler_gen_public_headers_x86_32 DEPENDS "${BB_GEN}/libberberis_assembler_gen_public_headers_x86_32/berberis/assembler/gen_assembler_x86_32_and_x86_64-inl.h" "${BB_GEN}/libberberis_assembler_gen_public_headers_x86_32/berberis/assembler/gen_assembler_x86_32-inl.h")
@@ -136,8 +136,8 @@ add_custom_target(bp_libberberis_assembler_gen_public_headers_x86_32 DEPENDS "${
 file(MAKE_DIRECTORY "${BB_GEN}/libberberis_assembler_gen_public_headers_using_x86_32/berberis/assembler")
 add_custom_command(
   OUTPUT "${BB_GEN}/libberberis_assembler_gen_public_headers_using_x86_32/berberis/assembler/gen_assembler_x86_32-using-inl.h"
-  COMMAND "${CMAKE_COMMAND}" "-E" "env" "PYTHONPATH=/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler" "${Python3_EXECUTABLE}" "-B" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/gen_asm.py" "--using" "${BB_GEN}/libberberis_assembler_gen_public_headers_using_x86_32/berberis/assembler/gen_assembler_x86_32-using-inl.h" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_x86.json" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_x86_32.json"
-  DEPENDS "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_x86.json" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_x86_32.json" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/gen_asm.py" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/asm_defs.py"
+  COMMAND "${CMAKE_COMMAND}" "-E" "env" "PYTHONPATH=${CMAKE_SOURCE_DIR}/third_party/berberis/assembler" "${Python3_EXECUTABLE}" "-B" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/gen_asm.py" "--using" "${BB_GEN}/libberberis_assembler_gen_public_headers_using_x86_32/berberis/assembler/gen_assembler_x86_32-using-inl.h" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_x86.json" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_x86_32.json"
+  DEPENDS "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_x86.json" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_x86_32.json" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/gen_asm.py" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/asm_defs.py"
   COMMENT "genrule libberberis_assembler_gen_public_headers_using_x86_32"
   VERBATIM)
 add_custom_target(bp_libberberis_assembler_gen_public_headers_using_x86_32 DEPENDS "${BB_GEN}/libberberis_assembler_gen_public_headers_using_x86_32/berberis/assembler/gen_assembler_x86_32-using-inl.h")
@@ -146,8 +146,8 @@ add_custom_target(bp_libberberis_assembler_gen_public_headers_using_x86_32 DEPEN
 file(MAKE_DIRECTORY "${BB_GEN}/libberberis_assembler_gen_public_headers_x86_64/berberis/assembler")
 add_custom_command(
   OUTPUT "${BB_GEN}/libberberis_assembler_gen_public_headers_x86_64/berberis/assembler/gen_assembler_x86_32_and_x86_64-inl.h" "${BB_GEN}/libberberis_assembler_gen_public_headers_x86_64/berberis/assembler/gen_assembler_x86_64-inl.h"
-  COMMAND "${CMAKE_COMMAND}" "-E" "env" "PYTHONPATH=/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler" "${Python3_EXECUTABLE}" "-B" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/gen_asm.py" "--binary-assembler" "${BB_GEN}/libberberis_assembler_gen_public_headers_x86_64/berberis/assembler/gen_assembler_x86_32_and_x86_64-inl.h" "${BB_GEN}/libberberis_assembler_gen_public_headers_x86_64/berberis/assembler/gen_assembler_x86_64-inl.h" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_x86.json" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_x86_64.json"
-  DEPENDS "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_x86.json" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_x86_64.json" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/gen_asm.py" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/asm_defs.py"
+  COMMAND "${CMAKE_COMMAND}" "-E" "env" "PYTHONPATH=${CMAKE_SOURCE_DIR}/third_party/berberis/assembler" "${Python3_EXECUTABLE}" "-B" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/gen_asm.py" "--binary-assembler" "${BB_GEN}/libberberis_assembler_gen_public_headers_x86_64/berberis/assembler/gen_assembler_x86_32_and_x86_64-inl.h" "${BB_GEN}/libberberis_assembler_gen_public_headers_x86_64/berberis/assembler/gen_assembler_x86_64-inl.h" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_x86.json" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_x86_64.json"
+  DEPENDS "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_x86.json" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_x86_64.json" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/gen_asm.py" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/asm_defs.py"
   COMMENT "genrule libberberis_assembler_gen_public_headers_x86_64"
   VERBATIM)
 add_custom_target(bp_libberberis_assembler_gen_public_headers_x86_64 DEPENDS "${BB_GEN}/libberberis_assembler_gen_public_headers_x86_64/berberis/assembler/gen_assembler_x86_32_and_x86_64-inl.h" "${BB_GEN}/libberberis_assembler_gen_public_headers_x86_64/berberis/assembler/gen_assembler_x86_64-inl.h")
@@ -156,8 +156,8 @@ add_custom_target(bp_libberberis_assembler_gen_public_headers_x86_64 DEPENDS "${
 file(MAKE_DIRECTORY "${BB_GEN}/libberberis_assembler_gen_public_headers_using_x86_64/berberis/assembler")
 add_custom_command(
   OUTPUT "${BB_GEN}/libberberis_assembler_gen_public_headers_using_x86_64/berberis/assembler/gen_assembler_x86_64-using-inl.h"
-  COMMAND "${CMAKE_COMMAND}" "-E" "env" "PYTHONPATH=/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler" "${Python3_EXECUTABLE}" "-B" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/gen_asm.py" "--using" "${BB_GEN}/libberberis_assembler_gen_public_headers_using_x86_64/berberis/assembler/gen_assembler_x86_64-using-inl.h" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_x86.json" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_x86_64.json"
-  DEPENDS "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_x86.json" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_x86_64.json" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/gen_asm.py" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/asm_defs.py"
+  COMMAND "${CMAKE_COMMAND}" "-E" "env" "PYTHONPATH=${CMAKE_SOURCE_DIR}/third_party/berberis/assembler" "${Python3_EXECUTABLE}" "-B" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/gen_asm.py" "--using" "${BB_GEN}/libberberis_assembler_gen_public_headers_using_x86_64/berberis/assembler/gen_assembler_x86_64-using-inl.h" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_x86.json" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_x86_64.json"
+  DEPENDS "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_x86.json" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_x86_64.json" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/gen_asm.py" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/asm_defs.py"
   COMMENT "genrule libberberis_assembler_gen_public_headers_using_x86_64"
   VERBATIM)
 add_custom_target(bp_libberberis_assembler_gen_public_headers_using_x86_64 DEPENDS "${BB_GEN}/libberberis_assembler_gen_public_headers_using_x86_64/berberis/assembler/gen_assembler_x86_64-using-inl.h")
@@ -166,14 +166,14 @@ add_custom_target(bp_libberberis_assembler_gen_public_headers_using_x86_64 DEPEN
 file(MAKE_DIRECTORY "${BB_GEN}/libberberis_assembler_gen_public_headers_using_x86_common/berberis/assembler")
 add_custom_command(
   OUTPUT "${BB_GEN}/libberberis_assembler_gen_public_headers_using_x86_common/berberis/assembler/gen_assembler_x86_common-using-inl.h"
-  COMMAND "${CMAKE_COMMAND}" "-E" "env" "PYTHONPATH=/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler" "${Python3_EXECUTABLE}" "-B" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/gen_asm.py" "--using" "${BB_GEN}/libberberis_assembler_gen_public_headers_using_x86_common/berberis/assembler/gen_assembler_x86_common-using-inl.h" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_x86.json"
-  DEPENDS "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/instructions/insn_def_x86.json" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/gen_asm.py" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/asm_defs.py"
+  COMMAND "${CMAKE_COMMAND}" "-E" "env" "PYTHONPATH=${CMAKE_SOURCE_DIR}/third_party/berberis/assembler" "${Python3_EXECUTABLE}" "-B" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/gen_asm.py" "--using" "${BB_GEN}/libberberis_assembler_gen_public_headers_using_x86_common/berberis/assembler/gen_assembler_x86_common-using-inl.h" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_x86.json"
+  DEPENDS "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/instructions/insn_def_x86.json" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/gen_asm.py" "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/asm_defs.py"
   COMMENT "genrule libberberis_assembler_gen_public_headers_using_x86_common"
   VERBATIM)
 add_custom_target(bp_libberberis_assembler_gen_public_headers_using_x86_common DEPENDS "${BB_GEN}/libberberis_assembler_gen_public_headers_using_x86_common/berberis/assembler/gen_assembler_x86_common-using-inl.h")
 
 target_include_directories(bp_libberberis_assembler_headers INTERFACE
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/assembler/include"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/assembler/include"
   "${BB_GEN}/libberberis_assembler_gen_public_headers_riscv32"
   "${BB_GEN}/libberberis_assembler_gen_public_headers_using_riscv32"
   "${BB_GEN}/libberberis_assembler_gen_public_headers_riscv64"
@@ -196,10 +196,10 @@ target_link_libraries(bp_libberberis_assembler PUBLIC
 
 # cc_library_static libberberis_instrument  (third_party/berberis/instrument)
 add_library(bp_libberberis_instrument STATIC
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/instrument/instrument.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/instrument/instrument.cc"
 )
 target_include_directories(bp_libberberis_instrument PUBLIC
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/instrument"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/instrument"
 )
 target_compile_options(bp_libberberis_instrument PRIVATE
   "$<$<COMPILE_LANGUAGE:C,CXX>:-Wall>"
@@ -219,13 +219,13 @@ target_compile_definitions(bp_libberberis_instrument PUBLIC "BERBERIS_GUEST_LP64
 add_library(bp_libberberis_guest_state_headers INTERFACE
 )
 target_include_directories(bp_libberberis_guest_state_headers INTERFACE
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/guest_state/include"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/guest_state/include"
 )
 # cc_library_headers native_bridge_guest_state_headers  (third_party/native_bridge_support/guest_state)
 add_library(bp_native_bridge_guest_state_headers INTERFACE
 )
 target_include_directories(bp_native_bridge_guest_state_headers INTERFACE
-  "/mnt/c/Users/lesse/Documents/serein/third_party/native_bridge_support/guest_state/include"
+  "${CMAKE_SOURCE_DIR}/third_party/native_bridge_support/guest_state/include"
 )
 
 target_link_libraries(bp_libberberis_guest_state_headers INTERFACE
@@ -237,7 +237,7 @@ target_link_libraries(bp_libberberis_guest_state_headers INTERFACE
 add_library(bp_libberberis_instrument_headers INTERFACE
 )
 target_include_directories(bp_libberberis_instrument_headers INTERFACE
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/instrument/include"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/instrument/include"
 )
 target_link_libraries(bp_libberberis_instrument_headers INTERFACE
   bp_libberberis_guest_state_headers
@@ -251,22 +251,22 @@ target_link_libraries(bp_libberberis_instrument PUBLIC
 
 # cc_library_static libberberis_runtime_primitives  (third_party/berberis/runtime_primitives)
 add_library(bp_libberberis_runtime_primitives STATIC
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/runtime_primitives/code_pool.cc"
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/runtime_primitives/crash_reporter.cc"
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/runtime_primitives/exec_region_anonymous.cc"
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/runtime_primitives/guest_function_wrapper_impl.cc"
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/runtime_primitives/host_entries.cc"
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/runtime_primitives/host_function_wrapper_impl.cc"
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/runtime_primitives/known_guest_function_wrapper.cc"
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/runtime_primitives/platform.cc"
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/runtime_primitives/profiler_interface.cc"
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/runtime_primitives/recovery_code.cc"
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/runtime_primitives/signal_queue.cc"
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/runtime_primitives/translation_cache.cc"
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/runtime_primitives/virtual_guest_call_frame.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/runtime_primitives/code_pool.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/runtime_primitives/crash_reporter.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/runtime_primitives/exec_region_anonymous.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/runtime_primitives/guest_function_wrapper_impl.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/runtime_primitives/host_entries.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/runtime_primitives/host_function_wrapper_impl.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/runtime_primitives/known_guest_function_wrapper.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/runtime_primitives/platform.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/runtime_primitives/profiler_interface.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/runtime_primitives/recovery_code.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/runtime_primitives/signal_queue.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/runtime_primitives/translation_cache.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/runtime_primitives/virtual_guest_call_frame.cc"
 )
 target_include_directories(bp_libberberis_runtime_primitives PUBLIC
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/runtime_primitives"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/runtime_primitives"
 )
 target_compile_options(bp_libberberis_runtime_primitives PRIVATE
   "$<$<COMPILE_LANGUAGE:C,CXX>:-Wall>"
@@ -286,13 +286,13 @@ target_compile_definitions(bp_libberberis_runtime_primitives PUBLIC "BERBERIS_GU
 add_library(bp_libberberis_code_gen_lib_headers INTERFACE
 )
 target_include_directories(bp_libberberis_code_gen_lib_headers INTERFACE
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/code_gen_lib/include"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/code_gen_lib/include"
 )
 # cc_library_headers libberberis_runtime_primitives_headers  (third_party/berberis/runtime_primitives)
 add_library(bp_libberberis_runtime_primitives_headers INTERFACE
 )
 target_include_directories(bp_libberberis_runtime_primitives_headers INTERFACE
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/runtime_primitives/include"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/runtime_primitives/include"
 )
 target_link_libraries(bp_libberberis_runtime_primitives_headers INTERFACE
   bp_libberberis_assembler_headers
@@ -310,13 +310,13 @@ target_link_libraries(bp_libberberis_code_gen_lib_headers INTERFACE
 add_library(bp_libberberis_guest_abi_headers INTERFACE
 )
 target_include_directories(bp_libberberis_guest_abi_headers INTERFACE
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/guest_abi/include"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/guest_abi/include"
 )
 # cc_library_headers libberberis_calling_conventions_headers  (third_party/berberis/calling_conventions)
 add_library(bp_libberberis_calling_conventions_headers INTERFACE
 )
 target_include_directories(bp_libberberis_calling_conventions_headers INTERFACE
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/calling_conventions/include"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/calling_conventions/include"
 )
 target_link_libraries(bp_libberberis_calling_conventions_headers INTERFACE
   bp_libberberis_base_headers
@@ -341,11 +341,11 @@ target_link_libraries(bp_libberberis_runtime_primitives PUBLIC
 
 # cc_library_static libberberis_tinyloader  (third_party/berberis/tiny_loader)
 add_library(bp_libberberis_tinyloader STATIC
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/tiny_loader/tiny_loader.cc"
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/tiny_loader/tiny_symbol_table.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/tiny_loader/tiny_loader.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/tiny_loader/tiny_symbol_table.cc"
 )
 target_include_directories(bp_libberberis_tinyloader PUBLIC
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/tiny_loader"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/tiny_loader"
 )
 target_compile_options(bp_libberberis_tinyloader PRIVATE
   "$<$<COMPILE_LANGUAGE:C,CXX>:-Wall>"
@@ -365,7 +365,7 @@ target_compile_definitions(bp_libberberis_tinyloader PUBLIC "BERBERIS_GUEST_LP64
 add_library(bp_libberberis_tinyloader_headers INTERFACE
 )
 target_include_directories(bp_libberberis_tinyloader_headers INTERFACE
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/tiny_loader/include"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/tiny_loader/include"
 )
 target_link_libraries(bp_libberberis_tinyloader_headers INTERFACE
   bp_libberberis_base_headers
@@ -380,11 +380,11 @@ target_link_libraries(bp_libberberis_tinyloader PUBLIC
 
 # cc_library_static libberberis_proxy_loader  (third_party/berberis/proxy_loader)
 add_library(bp_libberberis_proxy_loader STATIC
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/proxy_loader/proxy_loader.cc"
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/proxy_loader/proxy_library_builder.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/proxy_loader/proxy_loader.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/proxy_loader/proxy_library_builder.cc"
 )
 target_include_directories(bp_libberberis_proxy_loader PUBLIC
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/proxy_loader"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/proxy_loader"
 )
 target_compile_options(bp_libberberis_proxy_loader PRIVATE
   "$<$<COMPILE_LANGUAGE:C,CXX>:-Wall>"
@@ -404,7 +404,7 @@ target_compile_definitions(bp_libberberis_proxy_loader PUBLIC "BERBERIS_GUEST_LP
 add_library(bp_libberberis_proxy_loader_headers INTERFACE
 )
 target_include_directories(bp_libberberis_proxy_loader_headers INTERFACE
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/proxy_loader/include"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/proxy_loader/include"
 )
 target_link_libraries(bp_libberberis_proxy_loader_headers INTERFACE
   bp_libberberis_base_headers
@@ -421,14 +421,14 @@ target_link_libraries(bp_libberberis_proxy_loader PUBLIC
 
 # cc_library_static libberberis_runtime  (third_party/berberis/runtime)
 add_library(bp_libberberis_runtime STATIC
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/runtime/berberis.cc"
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/runtime/execute_guest.cc"
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/runtime/execute_guest_call.cc"
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/runtime/runtime_library.cc"
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/runtime/translator.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/runtime/berberis.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/runtime/execute_guest.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/runtime/execute_guest_call.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/runtime/runtime_library.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/runtime/translator.cc"
 )
 target_include_directories(bp_libberberis_runtime PUBLIC
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/runtime"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/runtime"
 )
 target_compile_options(bp_libberberis_runtime PRIVATE
   "$<$<COMPILE_LANGUAGE:C,CXX>:-Wall>"
@@ -448,7 +448,7 @@ target_compile_definitions(bp_libberberis_runtime PUBLIC "BERBERIS_GUEST_LP64=1"
 add_library(bp_libberberis_guest_os_primitives_headers INTERFACE
 )
 target_include_directories(bp_libberberis_guest_os_primitives_headers INTERFACE
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/guest_os_primitives/include"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/guest_os_primitives/include"
 )
 target_link_libraries(bp_libberberis_guest_os_primitives_headers INTERFACE
   bp_libberberis_base_headers
@@ -460,7 +460,7 @@ target_link_libraries(bp_libberberis_guest_os_primitives_headers INTERFACE
 add_library(bp_libberberis_runtime_headers INTERFACE
 )
 target_include_directories(bp_libberberis_runtime_headers INTERFACE
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/runtime/include"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/runtime/include"
 )
 
 target_link_libraries(bp_libberberis_runtime PUBLIC
@@ -473,10 +473,10 @@ target_link_libraries(bp_libberberis_runtime PUBLIC
 
 # cc_library_shared libberberis_exec_region  (third_party/berberis/exec_region)
 add_library(bp_libberberis_exec_region SHARED
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/exec_region/exec_region.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/exec_region/exec_region.cc"
 )
 target_include_directories(bp_libberberis_exec_region PUBLIC
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/exec_region"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/exec_region"
 )
 target_compile_options(bp_libberberis_exec_region PRIVATE
   "$<$<COMPILE_LANGUAGE:C,CXX>:-Wall>"
@@ -495,12 +495,12 @@ target_compile_definitions(bp_libberberis_exec_region PUBLIC "BERBERIS_GUEST_LP6
 
 # cc_library_static libberberis_guest_state_arm64  (third_party/berberis/guest_state)
 add_library(bp_libberberis_guest_state_arm64 STATIC
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/guest_state/guest_state.cc"
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/guest_state/arm64/get_cpu_state.cc"
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/guest_state/arm64/guest_state_arch.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/guest_state/guest_state.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/guest_state/arm64/get_cpu_state.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/guest_state/arm64/guest_state_arch.cc"
 )
 target_include_directories(bp_libberberis_guest_state_arm64 PUBLIC
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/guest_state"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/guest_state"
 )
 target_compile_options(bp_libberberis_guest_state_arm64 PRIVATE
   "$<$<COMPILE_LANGUAGE:C,CXX>:-Wall>"
@@ -520,14 +520,14 @@ target_compile_definitions(bp_libberberis_guest_state_arm64 PUBLIC "BERBERIS_GUE
 add_library(bp_libnative_bridge_support_accessor_headers INTERFACE
 )
 target_include_directories(bp_libnative_bridge_support_accessor_headers INTERFACE
-  "/mnt/c/Users/lesse/Documents/serein/third_party/native_bridge_support/guest_state_accessor/include"
+  "${CMAKE_SOURCE_DIR}/third_party/native_bridge_support/guest_state_accessor/include"
 )
 
 # cc_library_headers libberberis_guest_state_arm64_headers  (third_party/berberis/guest_state)
 add_library(bp_libberberis_guest_state_arm64_headers INTERFACE
 )
 target_include_directories(bp_libberberis_guest_state_arm64_headers INTERFACE
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/guest_state/arm64/include"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/guest_state/arm64/include"
 )
 target_link_libraries(bp_libberberis_guest_state_arm64_headers INTERFACE
   bp_libberberis_guest_state_headers
@@ -541,10 +541,10 @@ target_link_libraries(bp_libberberis_guest_state_arm64 PUBLIC
 
 # cc_library_static libberberis_guest_abi_arm64  (third_party/berberis/guest_abi/arm64)
 add_library(bp_libberberis_guest_abi_arm64 STATIC
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/guest_abi/arm64/guest_call.cc"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/guest_abi/arm64/guest_call.cc"
 )
 target_include_directories(bp_libberberis_guest_abi_arm64 PUBLIC
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/guest_abi/arm64"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/guest_abi/arm64"
 )
 target_compile_options(bp_libberberis_guest_abi_arm64 PRIVATE
   "$<$<COMPILE_LANGUAGE:C,CXX>:-Wall>"
@@ -564,7 +564,7 @@ target_compile_definitions(bp_libberberis_guest_abi_arm64 PUBLIC "BERBERIS_GUEST
 add_library(bp_libberberis_guest_abi_arm64_headers INTERFACE
 )
 target_include_directories(bp_libberberis_guest_abi_arm64_headers INTERFACE
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/guest_abi/arm64/include"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/guest_abi/arm64/include"
 )
 target_link_libraries(bp_libberberis_guest_abi_arm64_headers INTERFACE
   bp_libberberis_guest_abi_headers
@@ -579,8 +579,8 @@ target_link_libraries(bp_libberberis_guest_abi_arm64 PUBLIC
 file(MAKE_DIRECTORY "${BB_GEN}/libberberis_jni_gen_headers")
 add_custom_command(
   OUTPUT "${BB_GEN}/libberberis_jni_gen_headers/jni_trampolines-inl.h"
-  COMMAND "${CMAKE_COMMAND}" "-E" "env" "PYTHONPATH=/mnt/c/Users/lesse/Documents/serein/third_party/berberis/jni" "${Python3_EXECUTABLE}" "-B" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/jni/gen_jni_trampolines.py" "${BB_GEN}/libberberis_jni_gen_headers/jni_trampolines-inl.h" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/jni/api.json"
-  DEPENDS "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/jni/api.json" "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/jni/gen_jni_trampolines.py"
+  COMMAND "${CMAKE_COMMAND}" "-E" "env" "PYTHONPATH=${CMAKE_SOURCE_DIR}/third_party/berberis/jni" "${Python3_EXECUTABLE}" "-B" "${CMAKE_SOURCE_DIR}/third_party/berberis/jni/gen_jni_trampolines.py" "${BB_GEN}/libberberis_jni_gen_headers/jni_trampolines-inl.h" "${CMAKE_SOURCE_DIR}/third_party/berberis/jni/api.json"
+  DEPENDS "${CMAKE_SOURCE_DIR}/third_party/berberis/jni/api.json" "${CMAKE_SOURCE_DIR}/third_party/berberis/jni/gen_jni_trampolines.py"
   COMMENT "genrule libberberis_jni_gen_headers"
   VERBATIM)
 add_custom_target(bp_libberberis_jni_gen_headers DEPENDS "${BB_GEN}/libberberis_jni_gen_headers/jni_trampolines-inl.h")
@@ -589,20 +589,20 @@ add_custom_target(bp_libberberis_jni_gen_headers DEPENDS "${BB_GEN}/libberberis_
 add_library(bp_libberberis_jni_headers INTERFACE
 )
 target_include_directories(bp_libberberis_jni_headers INTERFACE
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/jni/include"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/jni/include"
 )
 
 # cc_library_headers _libberberis_guest_loader_private_headers  (third_party/berberis/guest_loader)
 add_library(bp__libberberis_guest_loader_private_headers INTERFACE
 )
 target_include_directories(bp__libberberis_guest_loader_private_headers INTERFACE
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/guest_loader"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/guest_loader"
 )
 # cc_library_headers libberberis_guest_loader_headers  (third_party/berberis/guest_loader)
 add_library(bp_libberberis_guest_loader_headers INTERFACE
 )
 target_include_directories(bp_libberberis_guest_loader_headers INTERFACE
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/guest_loader/include"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/guest_loader/include"
 )
 target_link_libraries(bp_libberberis_guest_loader_headers INTERFACE
   bp_libberberis_guest_state_headers
@@ -617,27 +617,27 @@ target_link_libraries(bp__libberberis_guest_loader_private_headers INTERFACE
 add_library(bp_libberberis_native_bridge_headers INTERFACE
 )
 target_include_directories(bp_libberberis_native_bridge_headers INTERFACE
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/native_bridge/include"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/native_bridge/include"
 )
 
 # cc_library_headers libberberis_native_activity_headers  (third_party/berberis/native_activity)
 add_library(bp_libberberis_native_activity_headers INTERFACE
 )
 target_include_directories(bp_libberberis_native_activity_headers INTERFACE
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/native_activity/include"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/native_activity/include"
 )
 
 # cc_library_headers native_bridge_guest_linker_headers  (third_party/native_bridge_support/android_api/linker)
 add_library(bp_native_bridge_guest_linker_headers INTERFACE
 )
 target_include_directories(bp_native_bridge_guest_linker_headers INTERFACE
-  "/mnt/c/Users/lesse/Documents/serein/third_party/native_bridge_support/android_api/linker/include"
+  "${CMAKE_SOURCE_DIR}/third_party/native_bridge_support/android_api/linker/include"
 )
 
 # cc_library_headers libberberis_kernel_api_headers  (third_party/berberis/kernel_api)
 add_library(bp_libberberis_kernel_api_headers INTERFACE
 )
 target_include_directories(bp_libberberis_kernel_api_headers INTERFACE
-  "/mnt/c/Users/lesse/Documents/serein/third_party/berberis/kernel_api/include"
+  "${CMAKE_SOURCE_DIR}/third_party/berberis/kernel_api/include"
 )
 
