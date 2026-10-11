@@ -11,7 +11,7 @@ AOSP's Berberis translator and native_bridge_support.
 | [roadmap.md](roadmap.md) | Milestones M0–M10 (ARM64 speed before ARM32) with exit criteria, status, risks, speed baseline |
 | [build.md](build.md) | Standalone CMake build: how to build/test, Soong→CMake mapping, gotchas, module status |
 | [arm64-port.md](arm64-port.md) | ARM64 guest: Berberis per-guest interface, conventions, decoder/interpreter/runner, runtime, tests and fuzzing |
-| [jit.md](jit.md) | ARM64 lite translator (M6): conventions, NZCV, memory, regions, SIMD&FP templates, results |
+| [jit.md](jit.md) | ARM64 lite translator (M6, extended in M8): conventions, NZCV, memory, regions, SIMD&FP templates, performance work and results |
 | [apps.md](apps.md) | Real apps tried (M7): results and notes, real-app pitfalls to check, how to test an app |
 | [device.md](device.md) | Device build (NDK), NativeBridge pieces, deployment on the Android 11 emulator, app notes |
 | [dev-environment.md](dev-environment.md) | WSL2 setup, toolchains, qemu as test oracle, the emulator |
@@ -23,5 +23,5 @@ AOSP's Berberis translator and native_bridge_support.
 - **M5:** the NativeBridge library and proxies build with the NDK; an `arm64-v8a`-only JNI test app passes on the Android 11 emulator, and a Unity 6 game runs ([device.md](device.md)).
 - **M6:** the lite translator (on by default) runs `tests/bench/cpu_bench.c` ~33× faster than the interpreter ([jit.md](jit.md)).
 - **M7 (in progress):** real apps: Fate/Grand Order, the target app, plays ([apps.md](apps.md)).
-- **M8 (in progress):** translated code at ~1.5× native on `cpu_bench` (register caching, loops, superblocks, lazy flags, templates for all hot SIMD&FP forms); FGO's interpreter fallbacks are down to ~17 k/s ([jit.md](jit.md), [roadmap.md](roadmap.md)).
+- **M8 (in progress; `cpu_bench` criterion met):** translated code at ~1.5× native on `cpu_bench` (register caching, loops, superblocks, lazy flags, templates for all hot SIMD&FP forms); FGO's interpreter fallbacks are down to ~17 k/s ([jit.md](jit.md), [roadmap.md](roadmap.md)).
 - **Next:** M9, ARM32 guests.

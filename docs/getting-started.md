@@ -255,4 +255,5 @@ described in [jit.md](jit.md#profiling) and [device.md](device.md).
 | `INSTALL_FAILED_INSUFFICIENT_STORAGE`, or the app's data download stops | Data partition full: enlarge it (section 6) or remove apps |
 | The emulator window closes by itself under WSLg with `-gpu host` | The renderer crashed on the D3D12 driver: restart the emulator (and re-run the install script), or use `-gpu swiftshader_indirect` |
 | `emulator: ERROR: x86_64 emulation currently requires hardware acceleration` | No usable `/dev/kvm`: see section 6, KVM |
+| Fate/Grand Order: black screen after "begin download" | The game needs Google Play Services for its first-run download: use the `google_apis` image (section 4), which has them. See [apps.md](apps.md#real-app-pitfalls-to-check), pitfall 13 |
 | The host build fails in `std::basic_string` or with duplicate symbols | Not using clang with libc++ and lld: pass the compilers as in section 3 and install `libc++-dev`, `libc++abi-dev`, `lld` |

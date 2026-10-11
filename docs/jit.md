@@ -1,4 +1,4 @@
-# ARM64 lite translator (M6)
+# ARM64 lite translator (M6, extended in M8)
 
 The first JIT tier for ARM64 guests: translate guest regions to x86-64 one
 instruction template at a time, with no IR and no register allocation across

@@ -74,6 +74,12 @@ it):
    unmounts the previous layers;
 4. `stop && start` restarts the framework.
 
+**SELinux must stay permissive.** The install script sets it, and serein has
+only been run that way. The logs contain `avc: denied { open }` for a memfd
+named `cpuinfo` from an `untrusted_app` process (the denial is only logged
+because the device is permissive; the memfd's creator wasn't traced). Under
+enforcing SELinux that open would fail. Enforcing mode isn't supported yet.
+
 `tools/device/avd_uninstall.sh` removes the overlay and restarts the
 framework, which brings back the image's own translator (useful as a
 reference).
@@ -191,6 +197,11 @@ for a FUTEX_WAIT with a timeout interrupted by any handler, SA_RESTART or not
 (IL2CPP's Boehm GC signals cause many of these; they are expected).
 
 ### FGO in play (2026-10-09)
+
+- **First-run download needs Google Play Services** (2026-10-10): on an image
+  without them, the download dialog shows a black screen and the log shows
+  `ArgumentException ... Key: game.now_state`; see
+  [apps.md](apps.md#real-app-pitfalls-to-check), pitfall 13.
 
 - The first tutorial plays through normally with the lite translator.
 - **Noble Phantasm cut-ins were black under `-gpu swiftshader_indirect`** and

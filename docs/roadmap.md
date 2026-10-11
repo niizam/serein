@@ -11,15 +11,17 @@ relative (S/M/L/XL), not calendar estimates.
 | M2 | A64 decoder + interpreter, integer subset | L | Static aarch64 `hello` (glibc) prints and exits 42 under `berberis_program_runner_arm64` | **done**: integer ISA + LSE + SIMD&FP subset, syscall layer; `smoke_arm64_glibc_hello` and a 414-form differential self-test identical to qemu ([arm64-port.md](arm64-port.md)) |
 | M3 | kernel_api/arm64 + threads + signals (host) | L | Static test suite (pthreads, signals, mmap, futex, file I/O) matches qemu | **done**: full runtime, threads, signals, faults; 7 test programs (`tests/m3/`) match qemu except where qemu deviates from the kernel (documented) |
 | M4 | Full A64 target profile | XL | Differential fuzzer: no unexplained divergences vs qemu over 10⁸ instructions for every implemented class | **done**: the whole target profile ([requirements.md](requirements.md#arm64-a64)); ≥10⁸ fuzzed instructions per class (22 classes) with no unexplained divergence from qemu |
-| M5 | Device build + NativeBridge on Android 11 x86_64 | L | NDK build of `libberberis_arm64.so` + proxies installed; JNI test APK (`arm64-v8a` only) launches and passes | **done** on the Android 11 emulator (JNI test APK 7/7; a Unity 6 game runs) ([device.md](device.md)) |
+| M5 | Device build + NativeBridge on Android 11 x86_64 | L | NDK build of `libberberis_arm64.so` + proxies installed; JNI test APK (`arm64-v8a` only) launches and passes | **done** on the Android 11 emulator (JNI test APK, 7/7 when M5 closed, 8/8 now; a Unity 6 game runs) ([device.md](device.md)) |
 | M6 | Lite translator (JIT tier 1) | XL | Same test suites pass with the JIT on; `tests/bench/cpu_bench.c` within 4× of native x86-64 | **done** (2026-10-09): on by default; all host tests, fuzzer and JNI APK pass with it; cpu_bench 0.138 s = 3.5× native (interpreter 4.6 s); FGO title screen in ~64 s ([jit.md](jit.md)) |
 | M7 | Real-app compatibility pass | L | List of target apps/games runs; gaps triaged into issues | **in progress**: [apps.md](apps.md) (FGO, the target app, plays; Epic Seven reached its login screen and was then dropped) |
 | M8 | ARM64 performance work (heavy optimizer, register caching, vdso, …) | XL | `cpu_bench` within 2× of native x86-64; game workloads profiled | **in progress**: `cpu_bench` ~1.5× native (criterion met), FGO profiled; polishing continues ([plan](#m8-plan-started-2026-10-09)) |
 | M9 | ARM32 guest (A32/T32, VFP/NEON) | XL | M2–M5 equivalents for `armeabi-v7a` | todo |
 | M10 | Android 12 (API 31/32) | M | JNI test APK and the M7 app list pass on an Android 12 x86_64 emulator image | maybe, after M9 |
 
-Priorities (2026-10-09): ARM64 compatibility on Android 11 first, then ARM32,
-then possibly Android 12.
+Priorities (2026-10-10): ARM64 compatibility on Android 11 first, then ARM32,
+then possibly Android 12. Open choice: keep polishing M8 (its plan still has
+step 4, kernel time, and step 5, the optimizing tier, undecided) or move to
+M9 (ARM32) now.
 
 ARM64 speed comes before ARM32 (decided 2026-10-09): apps run correctly under
 the interpreter but far too slowly to use (see the M5 summary), and the
@@ -215,6 +217,19 @@ skip storing NZCV where it's dead. `cpu_bench` 0.058–0.059 s against native
 0.038–0.040 s (~1.5x). FGO start-up: 188 G cycles in the 40 s window (67%
 translated code, 2.4% runtime, 29% kernel). Not comparable with the 167 G
 above: FGO now gets further in the same window.
+
+**Status (2026-10-11).** M8 is open, not closed. Done: the `cpu_bench`
+criterion (~1.5× native), the FGO fallback templates, the TBI and lazy-flag
+work. Not done: step 4 (kernel time: the 2026-10-10 profile attributes most of it
+to GPU traffic, and the lock-contention and IPI work hasn't started), step 5
+(choosing an optimizing tier). FGO's
+time-to-title on the AVD hasn't been re-measured since these changes; the
+last measurement is ~64 s (2026-10-09). Known caveats, both with an option to
+turn them off:
+- A loop inside a translated region keeps running its translation if another
+  thread rewrites that code (`debug.berberis.lite_opts=noloop`).
+- Lazy flags leave NZCV stale in a signal context where the flags are dead;
+  code that reads them there would see the stale value (`nolf`).
 
 ## Risks
 
