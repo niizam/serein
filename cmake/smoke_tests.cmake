@@ -95,6 +95,19 @@ if(BB_AARCH64_CC)
               ${BB_QEMU_AARCH64} ${CMAKE_BINARY_DIR}/guest/fp_selftest_arm64 ${_fp_selftest_expected})
   endif()
 
+  # DC ZVA differential test: `dc zva, Xt` zeroes the 64-byte block containing
+  # Xt. The golden encodes the interpreter/lite semantics (align down to 64
+  # bytes, zero exactly that block). qemu-user is deliberately not used as
+  # the oracle here: its DC ZVA block model diverges from Linux (it zeroed
+  # the whole test buffer when this golden was produced).
+  set(_dczva_expected ${CMAKE_SOURCE_DIR}/tests/smoke/dczva_selftest_arm64.expected)
+  bb_guest_program_src(dczva_selftest_arm64 ${BB_AARCH64_CC}
+    ${CMAKE_SOURCE_DIR}/tests/smoke/dczva_selftest_arm64.c -march=armv8-a)
+  add_test(NAME smoke_arm64_dczva
+    COMMAND sh -c "\"$0\" \"$1\" | diff -u \"$2\" -"
+            $<TARGET_FILE:bb_program_runner_arm64> ${CMAKE_BINARY_DIR}/guest/dczva_selftest_arm64
+            ${_dczva_expected})
+
   # M3 suite (tests/m3/): static glibc programs exercising threads, signals,
   # faults, memory mapping, futexes and file I/O. Each must print exactly its
   # golden .expected file (stdout + "exit=N"), which follows the kernel and is
